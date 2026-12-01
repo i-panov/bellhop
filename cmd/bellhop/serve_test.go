@@ -149,6 +149,110 @@ func TestNewAppServesHealth(t *testing.T) {
 	}
 }
 
+// seedMetricsInterval сохраняет период опроса в базе каталога данных до
+// запуска приложения.
+//
+//nolint:gocritic // cfg — неизменяемый снимок конфига, как и в newApp.
+func seedMetricsInterval(t *testing.T, cfg config.Config, seconds int) {
+	t.Helper()
+
+	if err := os.MkdirAll(cfg.DataDir, dataDirMode); err != nil {
+		t.Fatalf("create data dir: %v", err)
+	}
+	st, err := store.Open(t.Context(), filepath.Join(cfg.DataDir, dbFileName))
+	if err != nil {
+		t.Fatalf("open seed store: %v", err)
+	}
+	if err := st.SetMetricsInterval(t.Context(), seconds); err != nil {
+		t.Fatalf("set metrics interval: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close seed store: %v", err)
+	}
+}
+
+// closeApp закрывает приложение после теста.
+func closeApp(t *testing.T, application *app) {
+	t.Helper()
+
+	t.Cleanup(func() {
+		if err := application.close(); err != nil {
+			t.Errorf("close app: %v", err)
+		}
+	})
+}
+
+// TestNewAppAppliesPersistedMetricsInterval проверяет, что newApp берёт
+// сохранённый период из базы и применяет его до Run.
+func TestNewAppAppliesPersistedMetricsInterval(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConfig(t)
+	cfg.MetricsInterval = 5 * time.Second
+	seedMetricsInterval(t, cfg, 30)
+
+	application, err := newApp(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+	closeApp(t, application)
+
+	if got := application.sampler.CurrentInterval(); got != 30*time.Second {
+		t.Errorf("sampler interval = %v, want the persisted 30s", got)
+	}
+}
+
+// TestNewAppUsesConfigMetricsInterval проверяет запасной вариант: без
+// сохранённой настройки действует период из конфига.
+func TestNewAppUsesConfigMetricsInterval(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConfig(t)
+	cfg.MetricsInterval = 10 * time.Second
+
+	application, err := newApp(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+	closeApp(t, application)
+
+	if got := application.sampler.CurrentInterval(); got != 10*time.Second {
+		t.Errorf("sampler interval = %v, want the configured 10s", got)
+	}
+}
+
+// TestNewAppIgnoresInvalidPersistedInterval проверяет, что испорченное
+// значение в базе не ломает старт: остаётся период из конфига.
+func TestNewAppIgnoresInvalidPersistedInterval(t *testing.T) {
+	t.Parallel()
+
+	cfg := testConfig(t)
+	cfg.MetricsInterval = 5 * time.Second
+	if err := os.MkdirAll(cfg.DataDir, dataDirMode); err != nil {
+		t.Fatalf("create data dir: %v", err)
+	}
+	seed, err := store.Open(t.Context(), filepath.Join(cfg.DataDir, dbFileName))
+	if err != nil {
+		t.Fatalf("open seed store: %v", err)
+	}
+	if err := seed.SetSetting(t.Context(), "metrics_interval_sec", "7"); err != nil {
+		t.Fatalf("set setting: %v", err)
+	}
+	if err := seed.Close(); err != nil {
+		t.Fatalf("close seed store: %v", err)
+	}
+
+	application, err := newApp(t.Context(), cfg)
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+	closeApp(t, application)
+
+	if got := application.sampler.CurrentInterval(); got != 5*time.Second {
+		t.Errorf("sampler interval = %v, want the configured 5s", got)
+	}
+}
+
 func TestLocalModeWarning(t *testing.T) {
 	t.Parallel()
 

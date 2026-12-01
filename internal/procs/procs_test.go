@@ -1,0 +1,380 @@
+package procs
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+// procTree — синтетический procfs для тестов.
+type procTree struct {
+	root string
+}
+
+// newProcTree создаёт пустой корень procfs внутри временного каталога.
+func newProcTree(t *testing.T) *procTree {
+	t.Helper()
+
+	return &procTree{root: t.TempDir()}
+}
+
+// writeFile пишет файл синтетического дерева, создавая каталоги.
+func (tree *procTree) writeFile(t *testing.T, rel, content string) {
+	t.Helper()
+
+	path := filepath.Join(tree.root, rel)
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatalf("create %s: %v", rel, err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", rel, err)
+	}
+}
+
+// writeCPU задаёт суммарные тики в корневом stat.
+func (tree *procTree) writeCPU(t *testing.T, total uint64) {
+	t.Helper()
+
+	tree.writeFile(t, "stat", fmt.Sprintf("cpu %d 0 0 0\ncpu0 %d 0 0 0\n", total, total))
+}
+
+// process — заготовка процесса в синтетическом дереве.
+type process struct {
+	pid   int
+	name  string
+	args  []string
+	state string
+	utime uint64
+	stime uint64
+	rssKB uint64
+	noRSS bool
+}
+
+// writeProcess создаёт каталог процесса с файлами comm, stat, status, cmdline.
+//
+//nolint:gocritic // process — тестовая заготовка: копия читается проще указателя.
+func (tree *procTree) writeProcess(t *testing.T, proc process) {
+	t.Helper()
+
+	dir := strconv.Itoa(proc.pid)
+	tree.writeFile(t, dir+"/comm", proc.name+"\n")
+	// Поля stat после comm: state и номера полей 4..13, затем utime и stime.
+	fields := []string{
+		strconv.Itoa(proc.pid), "(" + proc.name + ")", proc.state,
+		"1", "1", "1", "0", "-1", "0", "0", "0", "0", "0",
+		strconv.FormatUint(proc.utime, 10), strconv.FormatUint(proc.stime, 10),
+	}
+	tree.writeFile(t, dir+"/stat", strings.Join(fields, " ")+"\n")
+	status := "Name:\t" + proc.name + "\nState:\t" + proc.state + " (sleeping)\n"
+	if !proc.noRSS {
+		status += fmt.Sprintf("VmRSS:\t%d kB\n", proc.rssKB)
+	}
+	tree.writeFile(t, dir+"/status", status)
+	cmdline := ""
+	if len(proc.args) > 0 {
+		cmdline = strings.Join(proc.args, "\x00") + "\x00"
+	}
+	tree.writeFile(t, dir+"/cmdline", cmdline)
+}
+
+// findEntry ищет процесс в списке по PID.
+func findEntry(list []Entry, pid int) (Entry, bool) {
+	for _, entry := range list {
+		if entry.PID == pid {
+			return entry, true
+		}
+	}
+
+	return Entry{}, false
+}
+
+// TestReadComputesCPUMath проверяет долю CPU по двум срезам с известным
+// приростом тиков.
+func TestReadComputesCPUMath(t *testing.T) {
+	t.Parallel()
+
+	tree := newProcTree(t)
+	tree.writeCPU(t, 10000)
+	tree.writeProcess(t, process{pid: 100, name: "alpha", args: []string{"alpha"}, state: "S", utime: 100, stime: 20})
+	tree.writeProcess(t, process{pid: 200, name: "beta", args: []string{"beta"}, state: "R", utime: 10, stime: 5})
+
+	reader := &Reader{procRoot: tree.root, pause: 10 * time.Millisecond}
+	reader.afterFirst = func() {
+		// Суммарно +1000 тиков: alpha +400, beta +100.
+		tree.writeCPU(t, 11000)
+		tree.writeProcess(t, process{pid: 100, name: "alpha", args: []string{"alpha"}, state: "S", utime: 480, stime: 40})
+		tree.writeProcess(t, process{pid: 200, name: "beta", args: []string{"beta"}, state: "R", utime: 60, stime: 55})
+	}
+
+	list, err := reader.Read(t.Context())
+	if err != nil {
+		t.Fatalf("Read() error = %v", err)
+	}
+	if list.GeneratedAt.IsZero() {
+		t.Error("GeneratedAt is zero")
+	}
+	alpha, ok := findEntry(list.TopCPU, 100)
+	if !ok {
+		t.Fatalf("pid 100 is missing from topCPU: %+v", list.TopCPU)
+	}
+	beta, ok := findEntry(list.TopCPU, 200)
+	if !ok {
+		t.Fatalf("pid 200 is missing from topCPU: %+v", list.TopCPU)
+	}
+	if alpha.CPU != 40 {
+		t.Errorf("alpha CPU = %v, want 40", alpha.CPU)
+	}
+	if beta.CPU != 10 {
+		t.Errorf("beta CPU = %v, want 10", beta.CPU)
+	}
+	if len(list.TopCPU) != 2 || list.TopCPU[0].PID != 100 || list.TopCPU[1].PID != 200 {
+		t.Errorf("topCPU order = %+v, want pids 100, 200", list.TopCPU)
+	}
+}
+
+// TestReadParsesRSS проверяет VmRSS в байтах и процесс без этой строки.
+func TestReadParsesRSS(t *testing.T) {
+	t.Parallel()
+
+	tree := newProcTree(t)
+	tree.writeCPU(t, 100)
+	tree.writeProcess(t, process{pid: 10, name: "service", args: []string{"service"}, state: "S", rssKB: 2048})
+	tree.writeProcess(t, process{pid: 11, name: "kworker/0:0", state: "I", noRSS: true})
+
+	list, err := (&Reader{procRoot: tree.root}).Read(t.Context())
+	if err != nil {
+		t.Fatalf("Read() error = %v", err)
+	}
+	service, ok := findEntry(list.TopRAM, 10)
+	if !ok {
+		t.Fatalf("pid 10 is missing from topRAM: %+v", list.TopRAM)
+	}
+	if service.RSS != 2048*kibiByte {
+		t.Errorf("RSS = %d, want %d", service.RSS, 2048*kibiByte)
+	}
+	kernel, ok := findEntry(list.TopRAM, 11)
+	if !ok {
+		t.Fatalf("pid 11 is missing from topRAM: %+v", list.TopRAM)
+	}
+	if kernel.RSS != 0 {
+		t.Errorf("kernel thread RSS = %d, want 0", kernel.RSS)
+	}
+	if kernel.Name != "kworker/0:0" || kernel.Cmdline != "" {
+		t.Errorf("kernel thread = %+v, want comm name and empty cmdline", kernel)
+	}
+}
+
+// TestReadCmdlineJoinAndTruncate проверяет склейку аргументов и обрезку.
+func TestReadCmdlineJoinAndTruncate(t *testing.T) {
+	t.Parallel()
+
+	tree := newProcTree(t)
+	tree.writeCPU(t, 100)
+	tree.writeProcess(t, process{
+		pid: 7, name: "nginx", args: []string{"nginx: master", "-g", "daemon off;"}, state: "S",
+	})
+	tree.writeProcess(t, process{
+		pid: 8, name: "long", args: []string{strings.Repeat("я", 300)}, state: "S",
+	})
+
+	list, err := (&Reader{procRoot: tree.root}).Read(t.Context())
+	if err != nil {
+		t.Fatalf("Read() error = %v", err)
+	}
+	nginx, ok := findEntry(list.TopCPU, 7)
+	if !ok {
+		t.Fatalf("pid 7 is missing: %+v", list.TopCPU)
+	}
+	if nginx.Cmdline != "nginx: master -g daemon off;" {
+		t.Errorf("cmdline = %q, want joined arguments", nginx.Cmdline)
+	}
+	long, ok := findEntry(list.TopCPU, 8)
+	if !ok {
+		t.Fatalf("pid 8 is missing: %+v", list.TopCPU)
+	}
+	if count := utf8.RuneCountInString(long.Cmdline); count != cmdlineMax {
+		t.Errorf("truncated cmdline = %d runes, want %d", count, cmdlineMax)
+	}
+}
+
+// TestReadSkipsVanishedPID проверяет, что исчезнувший между срезами процесс
+// не попадает в ответ и не роняет чтение.
+func TestReadSkipsVanishedPID(t *testing.T) {
+	t.Parallel()
+
+	tree := newProcTree(t)
+	tree.writeCPU(t, 100)
+	tree.writeProcess(t, process{pid: 20, name: "alive", args: []string{"alive"}, state: "S", rssKB: 1})
+	tree.writeProcess(t, process{pid: 21, name: "doomed", args: []string{"doomed"}, state: "S", rssKB: 1})
+
+	reader := &Reader{procRoot: tree.root}
+	reader.afterFirst = func() {
+		if err := os.RemoveAll(filepath.Join(tree.root, "21")); err != nil {
+			t.Fatalf("remove vanished pid: %v", err)
+		}
+	}
+
+	list, err := reader.Read(t.Context())
+	if err != nil {
+		t.Fatalf("Read() error = %v", err)
+	}
+	if _, ok := findEntry(list.TopCPU, 21); ok {
+		t.Errorf("vanished pid 21 is in topCPU: %+v", list.TopCPU)
+	}
+	if _, ok := findEntry(list.TopRAM, 21); ok {
+		t.Errorf("vanished pid 21 is in topRAM: %+v", list.TopRAM)
+	}
+	if _, ok := findEntry(list.TopCPU, 20); !ok {
+		t.Errorf("alive pid 20 is missing: %+v", list.TopCPU)
+	}
+}
+
+// TestReadTopTen проверяет длину, порядок и уникальность обоих списков.
+func TestReadTopTen(t *testing.T) {
+	t.Parallel()
+
+	const count = 12
+	tree := newProcTree(t)
+	tree.writeCPU(t, 1000)
+	for index := range count {
+		tree.writeProcess(t, process{
+			pid:   100 + index,
+			name:  fmt.Sprintf("proc%02d", index),
+			args:  []string{fmt.Sprintf("proc%02d", index)},
+			state: "S",
+			utime: uint64(index) * 10,
+			rssKB: uint64(index) * 100,
+		})
+	}
+
+	reader := &Reader{procRoot: tree.root}
+	reader.afterFirst = func() {
+		tree.writeCPU(t, 2000)
+		for index := range count {
+			tree.writeProcess(t, process{
+				pid:   100 + index,
+				name:  fmt.Sprintf("proc%02d", index),
+				args:  []string{fmt.Sprintf("proc%02d", index)},
+				state: "S",
+				utime: 100 + uint64(index)*50,
+				rssKB: uint64(index) * 100,
+			})
+		}
+	}
+
+	list, err := reader.Read(t.Context())
+	if err != nil {
+		t.Fatalf("Read() error = %v", err)
+	}
+	if len(list.TopCPU) != topLimit || len(list.TopRAM) != topLimit {
+		t.Fatalf("list sizes = %d/%d, want %d", len(list.TopCPU), len(list.TopRAM), topLimit)
+	}
+	if list.TopCPU[0].PID != 111 {
+		t.Errorf("topCPU[0].PID = %d, want 111", list.TopCPU[0].PID)
+	}
+	if list.TopRAM[0].PID != 111 {
+		t.Errorf("topRAM[0].PID = %d, want 111", list.TopRAM[0].PID)
+	}
+	for index := 1; index < topLimit; index++ {
+		if list.TopCPU[index].CPU > list.TopCPU[index-1].CPU {
+			t.Errorf("topCPU is not descending at %d: %+v", index, list.TopCPU)
+		}
+		if list.TopRAM[index].RSS > list.TopRAM[index-1].RSS {
+			t.Errorf("topRAM is not descending at %d: %+v", index, list.TopRAM)
+		}
+	}
+	for _, pid := range []int{100, 101} {
+		if _, ok := findEntry(list.TopCPU, pid); ok {
+			t.Errorf("pid %d is in topCPU, want only the ten largest", pid)
+		}
+		if _, ok := findEntry(list.TopRAM, pid); ok {
+			t.Errorf("pid %d is in topRAM, want only the ten largest", pid)
+		}
+	}
+}
+
+// TestReadCoalescesConcurrentCalls проверяет, что параллельные запросы делят
+// одно чтение procfs: пока первый считает, остальные ждут его результат.
+func TestReadCoalescesConcurrentCalls(t *testing.T) {
+	t.Parallel()
+
+	tree := newProcTree(t)
+	tree.writeCPU(t, 100)
+	tree.writeProcess(t, process{pid: 1, name: "init", args: []string{"init"}, state: "S"})
+
+	const callers = 6
+	firstSampled := make(chan struct{})
+	release := make(chan struct{})
+	var computations atomic.Int64
+	reader := &Reader{procRoot: tree.root}
+	reader.afterFirst = func() {
+		if computations.Add(1) != 1 {
+			return
+		}
+		close(firstSampled)
+		<-release
+	}
+
+	results := make([]List, callers)
+	errs := make([]error, callers)
+	var entered sync.WaitGroup
+	entered.Add(callers)
+	var group sync.WaitGroup
+	group.Add(callers)
+	for index := range callers {
+		go func() {
+			defer group.Done()
+			entered.Done()
+			results[index], errs[index] = reader.Read(context.Background())
+		}()
+	}
+	<-firstSampled
+	entered.Wait()
+	// Дать остальным дойти до мьютекса, пока первый держит его в afterFirst.
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	group.Wait()
+
+	if got := computations.Load(); got != 1 {
+		t.Errorf("computations = %d, want 1", got)
+	}
+	for index := range callers {
+		if errs[index] != nil {
+			t.Fatalf("caller %d error = %v", index, errs[index])
+		}
+		if len(results[index].TopCPU) != 1 || results[index].TopCPU[0].PID != 1 {
+			t.Errorf("caller %d result = %+v", index, results[index])
+		}
+	}
+}
+
+// TestReadCanceledContext проверяет отмену до начала среза.
+func TestReadCanceledContext(t *testing.T) {
+	t.Parallel()
+
+	tree := newProcTree(t)
+	tree.writeCPU(t, 100)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, err := (&Reader{procRoot: tree.root}).Read(ctx); err == nil {
+		t.Fatal("Read(canceled ctx) = nil, want error")
+	}
+}
+
+// TestReadUnavailableRoot проверяет ошибку, когда procfs недоступен.
+func TestReadUnavailableRoot(t *testing.T) {
+	t.Parallel()
+
+	if _, err := (&Reader{procRoot: t.TempDir()}).Read(t.Context()); err == nil {
+		t.Fatal("Read(empty root) = nil, want error")
+	}
+}

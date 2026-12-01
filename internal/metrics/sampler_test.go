@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -143,5 +144,68 @@ func TestSamplerRunStopsAndFlushes(t *testing.T) {
 		if !stored[tier.Res] {
 			t.Errorf("res=%d was not stored on shutdown", tier.Res)
 		}
+	}
+}
+
+// TestSetIntervalChangesTickPeriod проверяет, что период тикера меняется на
+// лету: медленный сэмплер начинает тикать заметно чаще и наоборот.
+func TestSetIntervalChangesTickPeriod(t *testing.T) {
+	t.Parallel()
+
+	sampler := NewSampler()
+	sampler.Interval = 60 * time.Millisecond
+	var ticks atomic.Int64
+	first := make(chan struct{})
+	var once sync.Once
+	sampler.OnSample = func(Snapshot) {
+		ticks.Add(1)
+		once.Do(func() { close(first) })
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sampler.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	<-first
+	sampler.SetInterval(2 * time.Millisecond)
+	ticks.Store(0)
+	time.Sleep(150 * time.Millisecond)
+	fast := ticks.Load()
+	if fast < 10 {
+		t.Errorf("fast ticks = %d, want at least 10 in 150ms at a 2ms period", fast)
+	}
+
+	sampler.SetInterval(60 * time.Millisecond)
+	ticks.Store(0)
+	time.Sleep(150 * time.Millisecond)
+	slow := ticks.Load()
+	if slow > 8 {
+		t.Errorf("slow ticks = %d, want at most 8 in 150ms at a 60ms period", slow)
+	}
+}
+
+// TestSamplerIntervalSetting проверяет действующий период до запуска цикла и
+// сброс неположительного значения к умолчанию.
+func TestSamplerIntervalSetting(t *testing.T) {
+	t.Parallel()
+
+	sampler := NewSampler()
+	if got := sampler.CurrentInterval(); got != sampleInterval {
+		t.Errorf("default interval = %v, want %v", got, sampleInterval)
+	}
+	sampler.SetInterval(10 * time.Second)
+	if got := sampler.CurrentInterval(); got != 10*time.Second {
+		t.Errorf("interval after SetInterval = %v, want 10s", got)
+	}
+	sampler.SetInterval(0)
+	if got := sampler.CurrentInterval(); got != sampleInterval {
+		t.Errorf("interval after reset = %v, want %v", got, sampleInterval)
 	}
 }

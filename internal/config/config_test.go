@@ -69,6 +69,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.RunLogMax != 10<<20 {
 		t.Errorf("RunLogMax = %d, want %d", cfg.RunLogMax, 10<<20)
 	}
+	if cfg.MetricsInterval != 5*time.Second {
+		t.Errorf("MetricsInterval = %v, want 5s", cfg.MetricsInterval)
+	}
 	if cfg.RunPath != "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" {
 		t.Errorf("RunPath = %q", cfg.RunPath)
 	}
@@ -571,5 +574,40 @@ func TestLoadTrustProxy(t *testing.T) {
 				t.Errorf("TrustProxy = %v, want %v", cfg.TrustProxy, tt.want)
 			}
 		})
+	}
+}
+
+// TestLoadMetricsInterval проверяет BELLHOP_METRICS_INTERVAL: значение из env
+// становится базовым периодом опроса.
+func TestLoadMetricsInterval(t *testing.T) {
+	isolateEnv(t)
+	setPublicURL(t)
+	t.Setenv("BELLHOP_METRICS_INTERVAL", "30s")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.MetricsInterval != 30*time.Second {
+		t.Errorf("MetricsInterval = %v, want 30s", cfg.MetricsInterval)
+	}
+}
+
+// TestLoadRejectsInvalidMetricsInterval проверяет, что период вне набора UI
+// отклоняется при старте: иначе настройка в базе не смогла бы его заменить.
+func TestLoadRejectsInvalidMetricsInterval(t *testing.T) {
+	isolateEnv(t)
+	setPublicURL(t)
+	t.Setenv("BELLHOP_METRICS_INTERVAL", "7s")
+
+	_, err := config.Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want invalid interval error")
+	}
+	if !errors.Is(err, errs.ErrInvalid) {
+		t.Errorf("Load() error = %v, want errors.Is(_, ErrInvalid)", err)
+	}
+	if !strings.Contains(err.Error(), "BELLHOP_METRICS_INTERVAL") {
+		t.Errorf("Load() error = %q, want it to mention BELLHOP_METRICS_INTERVAL", err)
 	}
 }

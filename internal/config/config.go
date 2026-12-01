@@ -33,6 +33,9 @@ type Config struct {
 	// панели на этой же машине работала по plain HTTP. Валидация выставляет
 	// флаг в Load; вручную его задавать не нужно.
 	LocalMode bool
+	// MetricsInterval — период опроса метрик: базовое значение по умолчанию,
+	// пока из UI не выбрано другое (оно хранится в настройках базы).
+	MetricsInterval time.Duration
 	// Сроки хранения истории метрик по разрешениям.
 	MetricsRetention10s time.Duration
 	MetricsRetention1m  time.Duration
@@ -48,6 +51,7 @@ const (
 	defaultRunPath     = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	defaultRunHome     = "/root"
 
+	defaultMetricsInterval     = 5 * time.Second
 	defaultMetricsRetention10s = 6 * time.Hour
 	defaultMetricsRetention1m  = 168 * time.Hour
 	defaultMetricsRetention10m = 1440 * time.Hour
@@ -82,6 +86,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.RunLogMax, err = envInt64("BELLHOP_RUN_LOG_MAX", 10<<20); err != nil {
+		return Config{}, err
+	}
+	if cfg.MetricsInterval, err = envDuration("BELLHOP_METRICS_INTERVAL", defaultMetricsInterval); err != nil {
 		return Config{}, err
 	}
 	if cfg.MetricsRetention10s, err = envDuration("BELLHOP_METRICS_RETENTION_10S", defaultMetricsRetention10s); err != nil {
@@ -151,6 +158,10 @@ func (cfg *Config) validate() error {
 	}
 	if cfg.RunLogMax <= 0 {
 		return fmt.Errorf("%w: BELLHOP_RUN_LOG_MAX must be a positive number of bytes, got %d bytes", errs.ErrInvalid, cfg.RunLogMax)
+	}
+	if !metrics.ValidIntervalDuration(cfg.MetricsInterval) {
+		return fmt.Errorf("%w: BELLHOP_METRICS_INTERVAL must be one of 2s, 5s, 10s, 30s, 60s, got %v",
+			errs.ErrInvalid, cfg.MetricsInterval)
 	}
 	if err := cfg.validateMetricRetention(); err != nil {
 		return err

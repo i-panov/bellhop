@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -18,6 +19,8 @@ type SampleStore interface {
 
 // Sampler опрашивает хост раз в Interval и складывает замеры в Ring.
 type Sampler struct {
+	// Interval — начальный период опроса; действующий период задаёт
+	// SetInterval и возвращает CurrentInterval.
 	Interval time.Duration
 	Ring     *Ring
 	Thermal  []string
@@ -33,6 +36,14 @@ type Sampler struct {
 	prevSet bool
 	batches chan []Sample
 	dropped atomic.Int64
+	// intervalNanos — действующий период в наносекундах: SetInterval меняет
+	// его из HTTP-обработчика, а читают цикл опроса и запись истории.
+	intervalNanos atomic.Int64
+	// wakeMu защищает ленивое создание канала перезагрузки.
+	wakeMu sync.Mutex
+	// wake будит Run после SetInterval; буфер на один сигнал склеивает
+	// частые переключения, а актуальный период Run перечитывает сам.
+	wake chan struct{}
 }
 
 // Источники замера и умолчания сэмплера.
@@ -65,6 +76,7 @@ func NewSampler() *Sampler {
 		Ring:     NewRing(ringCapacity),
 		Thermal:  ThermalPaths(thermalRoot),
 		Rolluper: NewRolluper(),
+		wake:     make(chan struct{}, 1),
 	}
 }
 
@@ -110,6 +122,7 @@ func (smp *Sampler) Run(ctx context.Context) {
 	smp.Collect(ctx)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	wake := smp.wakeChan()
 
 	for {
 		select {
@@ -119,6 +132,10 @@ func (smp *Sampler) Run(ctx context.Context) {
 			<-writerDone
 
 			return
+		case <-wake:
+			// SetInterval уже записал новый период: переставляем тикер без
+			// перезапуска цикла, следующий замер придёт через новый период.
+			ticker.Reset(smp.CurrentInterval())
 		case <-ticker.C:
 			smp.Collect(ctx)
 		}
@@ -142,13 +159,50 @@ func (smp *Sampler) DroppedBatches() int64 {
 	return smp.dropped.Load()
 }
 
+// CurrentInterval возвращает действующий период опроса: его читает API
+// настроек и применяет цикл Run после перезагрузки тикера.
+func (smp *Sampler) CurrentInterval() time.Duration {
+	return smp.interval()
+}
+
+// SetInterval меняет период опроса на лету. Цикл Run переставляет тикер и не
+// перезапускается, поэтому SSE-поток и история следуют за новым периодом без
+// разрыва соединения. Вызов до Run тоже допустим: Run сразу возьмёт новый
+// период. Неположительный период сбрасывает настройку к значению по умолчанию.
+func (smp *Sampler) SetInterval(period time.Duration) {
+	if period <= 0 {
+		period = sampleInterval
+	}
+	smp.intervalNanos.Store(int64(period))
+	select {
+	case smp.wakeChan() <- struct{}{}:
+	default:
+		// Сигнал уже ждёт обработки: Run всё равно перечитает последний период.
+	}
+}
+
 // interval возвращает настроенный период опроса или значение по умолчанию.
 func (smp *Sampler) interval() time.Duration {
+	if nanos := smp.intervalNanos.Load(); nanos > 0 {
+		return time.Duration(nanos)
+	}
 	if smp.Interval <= 0 {
 		return sampleInterval
 	}
 
 	return smp.Interval
+}
+
+// wakeChan возвращает канал перезагрузки, создавая его при первом обращении:
+// сэмплер может быть собран и без NewSampler.
+func (smp *Sampler) wakeChan() chan struct{} {
+	smp.wakeMu.Lock()
+	defer smp.wakeMu.Unlock()
+	if smp.wake == nil {
+		smp.wake = make(chan struct{}, 1)
+	}
+
+	return smp.wake
 }
 
 // writeLoop сохраняет пачки, пока канал не закрыт. Отмена ctx не обрывает

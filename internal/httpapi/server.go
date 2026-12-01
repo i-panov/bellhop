@@ -73,6 +73,12 @@ type Deps struct {
 	// Docker необязателен: nil или недоступный демон дают 503 на маршрутах
 	// раздела Docker, не мешая остальной панели.
 	Docker dockerx.API
+	// Procs необязателен: без него /api/processes отвечает 503
+	// proc_unavailable, а остальная панель работает.
+	Procs ProcLister
+	// Settings — хранилище настроек панели (период опроса метрик); nil
+	// означает Deps.Store, потому что база уже реализует этот интерфейс.
+	Settings SettingsStore
 	// PublicOrigin — хост публичного адреса панели (BELLHOP_PUBLIC_URL без
 	// схемы). Проверка Origin принимает его наравне с Host запроса: за
 	// обратным прокси они могут различаться.
@@ -166,8 +172,9 @@ type statusWriter struct {
 
 // New создаёт сервер с базовыми маршрутами. Deps.Broker, Deps.Metrics,
 // Deps.Rollups, Deps.Auth, Deps.Store, Deps.Registry и Deps.Runner обязательны;
-// Deps.Docker и Deps.Push необязательны: без них раздел Docker и WebPush
-// отвечают 503, а остальная панель работает. Logger по умолчанию — slog.Default().
+// Deps.Docker, Deps.Push и Deps.Procs необязательны: без них разделы Docker,
+// WebPush и список процессов отвечают 503, а остальная панель работает.
+// Deps.Settings по умолчанию — Deps.Store. Logger по умолчанию — slog.Default().
 func New(deps Deps) *Server { //nolint:gocritic // Deps передаётся значением по контракту API.
 	if deps.Broker == nil {
 		panic("httpapi: Deps.Broker is required")
@@ -183,6 +190,9 @@ func New(deps Deps) *Server { //nolint:gocritic // Deps передаётся з�
 	}
 	if deps.Store == nil {
 		panic("httpapi: Deps.Store is required")
+	}
+	if deps.Settings == nil {
+		deps.Settings = deps.Store
 	}
 	if deps.Registry == nil {
 		panic("httpapi: Deps.Registry is required")
@@ -224,6 +234,9 @@ func (srv *Server) routes() {
 	srv.mux.HandleFunc("GET /api/metrics/now", srv.requireSession(srv.handleMetricsNow))
 	srv.mux.HandleFunc("GET /api/metrics/history", srv.requireSession(srv.handleMetricsHistory))
 	srv.mux.HandleFunc("GET /api/stream/metrics", srv.requireSession(srv.handleMetricsStream))
+	srv.mux.HandleFunc("GET /api/processes", srv.requireSession(srv.handleProcesses))
+	srv.mux.HandleFunc("GET /api/settings", srv.requireSession(srv.handleSettings))
+	srv.mux.HandleFunc("PUT /api/settings/metrics", srv.requireSession(srv.handleSetMetrics))
 	srv.mux.HandleFunc("POST /api/pair", srv.handlePair)
 	srv.mux.HandleFunc("GET /api/session", srv.requireSession(srv.handleSession))
 	srv.mux.HandleFunc("DELETE /api/session", srv.requireSession(srv.handleLogout))

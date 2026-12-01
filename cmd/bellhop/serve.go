@@ -21,6 +21,7 @@ import (
 	"bellhop/internal/dockerx"
 	"bellhop/internal/httpapi"
 	"bellhop/internal/metrics"
+	"bellhop/internal/procs"
 	"bellhop/internal/push"
 	"bellhop/internal/scripts"
 	"bellhop/internal/store"
@@ -106,6 +107,8 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 	sampler.OnSample = func(snapshot metrics.Snapshot) {
 		broker.Publish(httpapi.Event{Name: metricsEventName, Data: snapshot})
 	}
+	// Период опроса из базы важнее конфига: выбор из UI переживает перезапуск.
+	sampler.SetInterval(metricsInterval(ctx, st, cfg.MetricsInterval))
 
 	authMgr := auth.NewManager(st, cfg, newWebAuthn(cfg.PublicURL, slog.Default()))
 	deps := httpapi.Deps{
@@ -120,6 +123,8 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 		PublicOrigin: publicOriginHost(cfg.PublicURL),
 		LocalMode:    cfg.LocalMode,
 		Store:        st,
+		Settings:     st,
+		Procs:        procs.NewReader(""),
 		Registry:     scripts.NewRegistry(cfg.ScriptRoots),
 		Runner: scripts.NewRunner(
 			scripts.ShellExecutor{RunPath: cfg.RunPath, RunHome: cfg.RunHome},
@@ -158,6 +163,23 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 		server:  srv,
 		lock:    lock,
 	}, nil
+}
+
+// metricsInterval выбирает период опроса метрик при старте: сохранённая
+// настройка важнее конфига, а испорченное или недопустимое значение
+// игнорируется, чтобы панель поднялась с рабочим периодом.
+func metricsInterval(ctx context.Context, st *store.Store, fallback time.Duration) time.Duration {
+	seconds, found, err := st.MetricsInterval(ctx)
+	if err != nil {
+		slog.Default().Warn("read metrics interval", "error", err)
+
+		return fallback
+	}
+	if !found || !metrics.ValidIntervalSeconds(seconds) {
+		return fallback
+	}
+
+	return metrics.IntervalFromSeconds(seconds)
 }
 
 // localModeWarning — текст предупреждения о старте без TLS. Cookie сессии в
