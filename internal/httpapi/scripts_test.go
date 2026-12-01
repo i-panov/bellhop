@@ -1,0 +1,988 @@
+package httpapi
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"bellhop/internal/errs"
+	"bellhop/internal/metrics"
+	"bellhop/internal/scripts"
+	"bellhop/internal/store"
+	"bellhop/internal/store/storetest"
+)
+
+// fakeExecutor — подменный исполнитель: печатает заданные строки и либо
+// завершается сразу, либо ждёт gate (nil — сразу), либо Kill.
+type fakeExecutor struct {
+	output     []string
+	gate       <-chan struct{}
+	panics     bool
+	ignoreKill bool
+}
+
+// Start запускает поддельный процесс.
+//
+//nolint:gocritic // подпись повторяет интерфейс Executor, Script передаётся по значению.
+func (fake *fakeExecutor) Start(_ context.Context, _ scripts.Script) (scripts.Proc, error) {
+	if fake.panics {
+		if fake.gate != nil {
+			<-fake.gate
+		}
+		panic("fake executor panic")
+	}
+
+	finished := make(chan struct{})
+	var once sync.Once
+	kill := func() { once.Do(func() { close(finished) }) }
+	if fake.ignoreKill {
+		kill = func() {}
+	}
+
+	proc := scripts.Proc{
+		Reader:   fake.reader(),
+		Kill:     kill,
+		ExitCode: func() int { return 0 },
+	}
+	if fake.gate == nil {
+		kill()
+		proc.Wait = func() error { return nil }
+
+		return proc, nil
+	}
+	proc.Wait = func() error {
+		select {
+		case <-fake.gate:
+		case <-finished:
+		}
+
+		return nil
+	}
+
+	return proc, nil
+}
+
+// reader отдаёт заданный вывод процесса.
+func (fake *fakeExecutor) reader() io.ReadCloser {
+	if len(fake.output) == 0 {
+		return io.NopCloser(strings.NewReader(""))
+	}
+
+	return io.NopCloser(strings.NewReader(strings.Join(fake.output, "\n") + "\n"))
+}
+
+// withScriptDeps достраивает Deps обязательными зависимостями скриптов.
+//
+//nolint:gocritic // Deps передаётся значением по контракту API.
+func withScriptDeps(t *testing.T, deps Deps) Deps {
+	t.Helper()
+
+	deps.Store = storetest.Open(t, filepath.Join(t.TempDir(), "bellhop.db"))
+	deps.Registry = scripts.NewRegistry([]string{t.TempDir()})
+	deps.Runner = scripts.NewRunner(scripts.ShellExecutor{}, scripts.Config{LogDir: t.TempDir()})
+
+	return deps
+}
+
+// newScriptServer собирает сервер с временной базой и подменным исполнителем.
+func newScriptServer(t *testing.T, exec scripts.Executor) (*Server, *store.Store, *Broker) {
+	t.Helper()
+
+	return newScriptServerWith(t, exec, scripts.Config{})
+}
+
+// newScriptServerWith собирает сервер с заданной конфигурацией раннера.
+func newScriptServerWith(t *testing.T, exec scripts.Executor, cfg scripts.Config) (*Server, *store.Store, *Broker) {
+	t.Helper()
+
+	cfg.LogDir = t.TempDir()
+	st := storetest.Open(t, filepath.Join(t.TempDir(), "bellhop.db"))
+	broker := NewBroker()
+	srv := New(Deps{
+		Version:  "test-1",
+		Broker:   broker,
+		Metrics:  metrics.NewSampler(),
+		Rollups:  &fakeHistory{},
+		Auth:     stubAuth{},
+		Store:    st,
+		Registry: scripts.NewRegistry([]string{t.TempDir()}),
+		Runner:   scripts.NewRunner(exec, cfg),
+	})
+
+	return srv, st, broker
+}
+
+// seedScript сохраняет включённый inline-скрипт и возвращает запись.
+func seedScript(t *testing.T, st *store.Store, name string) scripts.Script {
+	t.Helper()
+
+	created, err := st.CreateScript(t.Context(), &scripts.Script{
+		Name:    name,
+		Kind:    scripts.KindInline,
+		Inline:  "true",
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("create script: %v", err)
+	}
+
+	return created
+}
+
+// doScriptRequest выполняет запрос с cookie сессии: stubAuth принимает любую.
+func doScriptRequest(t *testing.T, handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	req.Header.Set("X-Requested-With", "bellhop")
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "test"})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	return rec
+}
+
+// decodeScriptBody разбирает JSON-ответ в T.
+func decodeScriptBody[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
+	t.Helper()
+
+	var value T
+	if err := json.Unmarshal(rec.Body.Bytes(), &value); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+
+	return value
+}
+
+// waitRunTerminal ждёт, пока запуск получит терминальный статус.
+func waitRunTerminal(t *testing.T, st *store.Store, id int64) scripts.Run {
+	t.Helper()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		run, err := st.GetRun(t.Context(), id)
+		if err != nil {
+			t.Fatalf("get run %d: %v", id, err)
+		}
+		if run.Status != scripts.StatusRunning {
+			return run
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("run %d is still running", id)
+
+	return scripts.Run{}
+}
+
+// waitRunFree ждёт, пока сервер снимет регистрацию запуска скрипта.
+func waitRunFree(t *testing.T, srv *Server, scriptID int64) {
+	t.Helper()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.runs.mu.Lock()
+		_, busy := srv.runs.active[scriptID]
+		srv.runs.mu.Unlock()
+		if !busy {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("script %d is still registered as running", scriptID)
+}
+
+// runScript запускает скрипт через API и возвращает ID запуска.
+func runScript(t *testing.T, srv *Server, scriptID int64) int64 {
+	t.Helper()
+
+	path := "/api/scripts/" + strconv.FormatInt(scriptID, 10) + "/run"
+	rec := doScriptRequest(t, srv.Handler(), http.MethodPost, path, "")
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("run status = %d, want 202: %s", rec.Code, rec.Body)
+	}
+
+	return decodeScriptBody[runStartedBody](t, rec).RunID
+}
+
+func TestScriptCRUD(t *testing.T) {
+	t.Parallel()
+
+	srv, _, _ := newScriptServer(t, &fakeExecutor{})
+	handler := srv.Handler()
+
+	created := doScriptRequest(t, handler, http.MethodPost, "/api/scripts",
+		`{"name":"Backup","kind":"inline","inline":"echo hi","enabled":true}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201: %s", created.Code, created.Body)
+	}
+	script := decodeScriptBody[scripts.Script](t, created)
+	if script.ID == 0 {
+		t.Fatal("created script has no id")
+	}
+	if script.TimeoutSec != 300 {
+		t.Errorf("timeout = %d, want default 300", script.TimeoutSec)
+	}
+	path := "/api/scripts/" + strconv.FormatInt(script.ID, 10)
+
+	listed := doScriptRequest(t, handler, http.MethodGet, "/api/scripts", "")
+	if listed.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want 200", listed.Code)
+	}
+	items := decodeScriptBody[[]scripts.Script](t, listed)
+	if len(items) != 1 || items[0].ID != script.ID {
+		t.Fatalf("list = %+v, want the created script", items)
+	}
+
+	patched := doScriptRequest(t, handler, http.MethodPatch, path, `{"name":"Renamed","timeoutSec":60}`)
+	if patched.Code != http.StatusOK {
+		t.Fatalf("patch status = %d, want 200: %s", patched.Code, patched.Body)
+	}
+	updated := decodeScriptBody[scripts.Script](t, patched)
+	if updated.Name != "Renamed" || updated.TimeoutSec != 60 {
+		t.Errorf("patched = %+v, want Renamed/60", updated)
+	}
+	if updated.Inline != "echo hi" || updated.Kind != scripts.KindInline {
+		t.Errorf("patch changed unset fields: %+v", updated)
+	}
+
+	invalid := doScriptRequest(t, handler, http.MethodPatch, path, `{"kind":"bogus"}`)
+	if invalid.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid patch status = %d, want 422: %s", invalid.Code, invalid.Body)
+	}
+	if got := decodeScriptBody[errorBody](t, invalid).Code; got != "invalid_script" {
+		t.Errorf("invalid patch code = %q, want invalid_script", got)
+	}
+
+	missing := doScriptRequest(t, handler, http.MethodPatch, "/api/scripts/999", `{"name":"X"}`)
+	if missing.Code != http.StatusNotFound {
+		t.Errorf("patch unknown status = %d, want 404", missing.Code)
+	}
+
+	deleted := doScriptRequest(t, handler, http.MethodDelete, path, "")
+	if deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want 204", deleted.Code)
+	}
+	if again := doScriptRequest(t, handler, http.MethodDelete, path, ""); again.Code != http.StatusNotFound {
+		t.Errorf("second delete status = %d, want 404", again.Code)
+	}
+	empty := doScriptRequest(t, handler, http.MethodGet, "/api/scripts", "")
+	if items := decodeScriptBody[[]scripts.Script](t, empty); len(items) != 0 {
+		t.Errorf("list after delete = %+v, want empty", items)
+	}
+}
+
+func TestScriptCreateValidates(t *testing.T) {
+	t.Parallel()
+
+	srv, _, _ := newScriptServer(t, &fakeExecutor{})
+	handler := srv.Handler()
+
+	escape := doScriptRequest(t, handler, http.MethodPost, "/api/scripts",
+		`{"name":"Escape","kind":"path","path":"/etc/passwd","enabled":true}`)
+	if escape.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("outside roots status = %d, want 422: %s", escape.Code, escape.Body)
+	}
+	if got := decodeScriptBody[errorBody](t, escape).Code; got != "invalid_script" {
+		t.Errorf("code = %q, want invalid_script", got)
+	}
+
+	badJSON := doScriptRequest(t, handler, http.MethodPost, "/api/scripts", "{")
+	if badJSON.Code != http.StatusBadRequest {
+		t.Fatalf("bad json status = %d, want 400", badJSON.Code)
+	}
+
+	unknownRun := doScriptRequest(t, handler, http.MethodPost, "/api/scripts/999/run", "")
+	if unknownRun.Code != http.StatusNotFound {
+		t.Errorf("run unknown script status = %d, want 404", unknownRun.Code)
+	}
+}
+
+func TestScriptRunPublishesDone(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	srv, st, broker := newScriptServer(t, &fakeExecutor{output: []string{"hello"}, gate: gate})
+	script := seedScript(t, st, "Run")
+
+	runID := runScript(t, srv, script.ID)
+	events, unsubscribe := broker.SubscribeTopic(runTopic(runID))
+	t.Cleanup(unsubscribe)
+
+	close(gate)
+	var done Event
+	for {
+		event := receive(t, events)
+		if event.Name == eventDone {
+			done = event
+			break
+		}
+		if event.Name != eventLine {
+			t.Fatalf("unexpected event %+v", event)
+		}
+	}
+	if done.ID == "" {
+		t.Error("done event has no id")
+	}
+	payload, ok := done.Data.(doneBody)
+	if !ok {
+		t.Fatalf("done data = %T, want doneBody", done.Data)
+	}
+	if payload.Status != scripts.StatusSuccess || payload.ExitCode != 0 {
+		t.Errorf("done = %+v, want success/0", payload)
+	}
+	if run := waitRunTerminal(t, st, runID); run.Status != scripts.StatusSuccess {
+		t.Errorf("stored status = %q, want success", run.Status)
+	}
+}
+
+func TestScriptRunAlreadyRunningAndCancel(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	srv, st, _ := newScriptServer(t, &fakeExecutor{gate: gate})
+	script := seedScript(t, st, "Long")
+	handler := srv.Handler()
+
+	runID := runScript(t, srv, script.ID)
+
+	conflict := doScriptRequest(t, handler, http.MethodPost,
+		"/api/scripts/"+strconv.FormatInt(script.ID, 10)+"/run", "")
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("second run status = %d, want 409: %s", conflict.Code, conflict.Body)
+	}
+	body := decodeScriptBody[runConflictBody](t, conflict)
+	if body.Code != "already_running" || body.RunID != runID {
+		t.Errorf("conflict = %+v, want already_running for run %d", body, runID)
+	}
+
+	runPath := "/api/runs/" + strconv.FormatInt(runID, 10)
+	canceled := doScriptRequest(t, handler, http.MethodPost, runPath+"/cancel", "")
+	if canceled.Code != http.StatusNoContent {
+		t.Fatalf("cancel status = %d, want 204: %s", canceled.Code, canceled.Body)
+	}
+	if run := waitRunTerminal(t, st, runID); run.Status != scripts.StatusCanceled {
+		t.Errorf("status after cancel = %q, want canceled", run.Status)
+	}
+
+	again := doScriptRequest(t, handler, http.MethodPost, runPath+"/cancel", "")
+	if again.Code != http.StatusConflict {
+		t.Fatalf("second cancel status = %d, want 409", again.Code)
+	}
+	if got := decodeScriptBody[runConflictBody](t, again).Code; got != "not_running" {
+		t.Errorf("second cancel code = %q, want not_running", got)
+	}
+}
+
+func TestScriptRunTooManyRuns(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	srv, st, _ := newScriptServerWith(t, &fakeExecutor{gate: gate}, scripts.Config{MaxConcurrent: 1})
+	first := seedScript(t, st, "First")
+	second := seedScript(t, st, "Second")
+	handler := srv.Handler()
+
+	runID := runScript(t, srv, first.ID)
+	rec := doScriptRequest(t, handler, http.MethodPost,
+		"/api/scripts/"+strconv.FormatInt(second.ID, 10)+"/run", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("run above the limit status = %d, want 409: %s", rec.Code, rec.Body)
+	}
+	if body := decodeScriptBody[runConflictBody](t, rec); body.Code != "too_many_runs" {
+		t.Errorf("conflict = %+v, want too_many_runs", body)
+	}
+
+	// Отменяем первый запуск, чтобы горутина гарантированно завершилась до
+	// закрытия базы в конце теста.
+	cancel := doScriptRequest(t, handler, http.MethodPost,
+		"/api/runs/"+strconv.FormatInt(runID, 10)+"/cancel", "")
+	if cancel.Code != http.StatusNoContent {
+		t.Fatalf("cancel status = %d, want 204", cancel.Code)
+	}
+}
+
+func TestRunsListFiltersAndClampsLimit(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{})
+	script := seedScript(t, st, "List")
+	other := seedScript(t, st, "Other")
+
+	first := runScript(t, srv, script.ID)
+	waitRunTerminal(t, st, first)
+	waitRunFree(t, srv, script.ID)
+	second := runScript(t, srv, script.ID)
+	waitRunTerminal(t, st, second)
+	waitRunFree(t, srv, script.ID)
+	otherRun := runScript(t, srv, other.ID)
+	waitRunTerminal(t, st, otherRun)
+
+	handler := srv.Handler()
+	filtered := doScriptRequest(t, handler, http.MethodGet,
+		"/api/runs?script_id="+strconv.FormatInt(script.ID, 10)+"&limit=0", "")
+	if filtered.Code != http.StatusOK {
+		t.Fatalf("list status = %d, want 200", filtered.Code)
+	}
+	items := decodeScriptBody[[]scripts.Run](t, filtered)
+	if len(items) != 1 {
+		t.Fatalf("limit=0 runs = %d, want 1 (clamped)", len(items))
+	}
+	if items[0].ID != second {
+		t.Errorf("run id = %d, want the newest %d", items[0].ID, second)
+	}
+
+	all := doScriptRequest(t, handler, http.MethodGet, "/api/runs?limit=999", "")
+	if items := decodeScriptBody[[]scripts.Run](t, all); len(items) != 3 {
+		t.Errorf("all runs = %d, want 3", len(items))
+	}
+
+	badLimit := doScriptRequest(t, handler, http.MethodGet, "/api/runs?limit=abc", "")
+	if badLimit.Code != http.StatusBadRequest {
+		t.Errorf("bad limit status = %d, want 400", badLimit.Code)
+	}
+
+	single := doScriptRequest(t, handler, http.MethodGet, "/api/runs/"+strconv.FormatInt(first, 10), "")
+	if single.Code != http.StatusOK {
+		t.Fatalf("get run status = %d, want 200", single.Code)
+	}
+	if run := decodeScriptBody[scripts.Run](t, single); run.ID != first {
+		t.Errorf("get run id = %d, want %d", run.ID, first)
+	}
+	unknown := doScriptRequest(t, handler, http.MethodGet, "/api/runs/99999", "")
+	if unknown.Code != http.StatusNotFound {
+		t.Errorf("unknown run status = %d, want 404", unknown.Code)
+	}
+}
+
+func TestRunLogDownload(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{output: []string{"alpha", "beta"}})
+	script := seedScript(t, st, "Log")
+	runID := runScript(t, srv, script.ID)
+	waitRunTerminal(t, st, runID)
+
+	rec := doScriptRequest(t, srv.Handler(), http.MethodGet,
+		"/api/runs/"+strconv.FormatInt(runID, 10)+"/log", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("log status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	if kind := rec.Header().Get("Content-Type"); !strings.HasPrefix(kind, "text/plain") {
+		t.Errorf("Content-Type = %q, want text/plain", kind)
+	}
+	if body := rec.Body.String(); body != "alpha\nbeta\n" {
+		t.Errorf("log body = %q, want alpha/beta", body)
+	}
+
+	missing := doScriptRequest(t, srv.Handler(), http.MethodGet, "/api/runs/99999/log", "")
+	if missing.Code != http.StatusNotFound {
+		t.Errorf("unknown run log status = %d, want 404", missing.Code)
+	}
+
+	noLog, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	if err := st.FinishRun(t.Context(), noLog, &scripts.Run{Status: scripts.StatusSuccess}); err != nil {
+		t.Fatalf("finish run: %v", err)
+	}
+	rec = doScriptRequest(t, srv.Handler(), http.MethodGet,
+		"/api/runs/"+strconv.FormatInt(noLog, 10)+"/log", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing log status = %d, want 404", rec.Code)
+	}
+	if code := decodeScriptBody[errorBody](t, rec).Code; code != "no_log" {
+		t.Errorf("missing log code = %q, want no_log", code)
+	}
+}
+
+func TestRunStreamReplaysFinishedLog(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{output: []string{"first", "second", "third"}})
+	script := seedScript(t, st, "Replay")
+	runID := runScript(t, srv, script.ID)
+	waitRunTerminal(t, st, runID)
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		ts.URL+"/api/stream/runs/"+strconv.FormatInt(runID, 10), http.NoBody)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "test"})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+
+	scanner := bufio.NewScanner(resp.Body)
+	if prelude := readBlock(t, scanner); len(prelude) != 2 {
+		t.Fatalf("prelude = %q, want retry/connected", prelude)
+	}
+	for _, want := range []string{"first", "second", "third"} {
+		block := readBlock(t, scanner)
+		if len(block) != 3 || block[0] != "event: line" || block[2] != `data: {"line":"`+want+`"}` {
+			t.Fatalf("line frame = %q, want %q", block, want)
+		}
+	}
+	done := readBlock(t, scanner)
+	if len(done) != 3 || done[0] != "event: done" {
+		t.Fatalf("done frame = %q", done)
+	}
+	var payload doneBody
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(done[2], "data: ")), &payload); err != nil {
+		t.Fatalf("decode done: %v", err)
+	}
+	if payload.Status != scripts.StatusSuccess || payload.ExitCode != 0 {
+		t.Errorf("done = %+v, want success/0", payload)
+	}
+}
+
+func TestScriptRoutesRequireSession(t *testing.T) {
+	t.Parallel()
+
+	srv, _, _ := newScriptServer(t, &fakeExecutor{})
+	handler := srv.Handler()
+	requests := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/scripts"},
+		{http.MethodPost, "/api/scripts"},
+		{http.MethodPatch, "/api/scripts/1"},
+		{http.MethodDelete, "/api/scripts/1"},
+		{http.MethodPost, "/api/scripts/1/run"},
+		{http.MethodGet, "/api/runs"},
+		{http.MethodGet, "/api/runs/1"},
+		{http.MethodPost, "/api/runs/1/cancel"},
+		{http.MethodGet, "/api/runs/1/log"},
+		{http.MethodGet, "/api/stream/runs/1"},
+	}
+	for _, request := range requests {
+		t.Run(request.method+" "+request.path, func(t *testing.T) {
+			t.Parallel()
+
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequestWithContext(t.Context(), request.method, request.path, http.NoBody)
+			req.Header.Set("X-Requested-With", "bellhop")
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d, want 401", rec.Code)
+			}
+		})
+	}
+}
+
+func TestScriptRunDisabled(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{})
+	created, err := st.CreateScript(t.Context(), &scripts.Script{
+		Name: "Off", Kind: scripts.KindInline, Inline: "true", Enabled: false,
+	})
+	if err != nil {
+		t.Fatalf("create script: %v", err)
+	}
+
+	rec := doScriptRequest(t, srv.Handler(), http.MethodPost,
+		"/api/scripts/"+strconv.FormatInt(created.ID, 10)+"/run", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("disabled run status = %d, want 409: %s", rec.Code, rec.Body)
+	}
+	if body := decodeScriptBody[runConflictBody](t, rec); body.Code != "script_disabled" {
+		t.Errorf("conflict = %+v, want script_disabled", body)
+	}
+}
+
+func TestScriptCreateRejectsBadBody(t *testing.T) {
+	t.Parallel()
+
+	srv, _, _ := newScriptServer(t, &fakeExecutor{})
+	handler := srv.Handler()
+
+	t.Run("too large", func(t *testing.T) {
+		t.Parallel()
+
+		body := `{"name":"` + strings.Repeat("x", maxScriptBody+1) + `"}`
+		rec := doScriptRequest(t, handler, http.MethodPost, "/api/scripts", body)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized body status = %d, want 413: %s", rec.Code, rec.Body)
+		}
+		if code := decodeScriptBody[errorBody](t, rec).Code; code != "body_too_large" {
+			t.Errorf("code = %q, want body_too_large", code)
+		}
+	})
+
+	t.Run("trailing data", func(t *testing.T) {
+		t.Parallel()
+
+		body := `{"name":"A","kind":"inline","inline":"true","enabled":true}{"extra":1}`
+		rec := doScriptRequest(t, handler, http.MethodPost, "/api/scripts", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("trailing data status = %d, want 400: %s", rec.Code, rec.Body)
+		}
+		if code := decodeScriptBody[errorBody](t, rec).Code; code != "bad_json" {
+			t.Errorf("code = %q, want bad_json", code)
+		}
+	})
+}
+
+func TestRunCancelNotActive(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{})
+	script := seedScript(t, st, "Stale")
+	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+
+	rec := doScriptRequest(t, srv.Handler(), http.MethodPost,
+		"/api/runs/"+strconv.FormatInt(runID, 10)+"/cancel", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("cancel status = %d, want 409: %s", rec.Code, rec.Body)
+	}
+	if code := decodeScriptBody[runConflictBody](t, rec).Code; code != "not_active" {
+		t.Errorf("code = %q, want not_active", code)
+	}
+}
+
+func TestScriptDeleteWhileRunning(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	srv, st, _ := newScriptServerWith(t, &fakeExecutor{gate: gate}, scripts.Config{})
+	script := seedScript(t, st, "Busy")
+	handler := srv.Handler()
+	runID := runScript(t, srv, script.ID)
+	scriptPath := "/api/scripts/" + strconv.FormatInt(script.ID, 10)
+
+	conflict := doScriptRequest(t, handler, http.MethodDelete, scriptPath, "")
+	if conflict.Code != http.StatusConflict {
+		t.Fatalf("delete while running status = %d, want 409: %s", conflict.Code, conflict.Body)
+	}
+	if body := decodeScriptBody[runConflictBody](t, conflict); body.Code != "script_running" || body.RunID != runID {
+		t.Errorf("conflict = %+v, want script_running for run %d", body, runID)
+	}
+
+	canceled := doScriptRequest(t, handler, http.MethodPost,
+		"/api/runs/"+strconv.FormatInt(runID, 10)+"/cancel", "")
+	if canceled.Code != http.StatusNoContent {
+		t.Fatalf("cancel status = %d, want 204", canceled.Code)
+	}
+	run, err := st.GetRun(t.Context(), runID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if run.LogPath == "" {
+		t.Fatal("finished run has no log path")
+	}
+
+	deleted := doScriptRequest(t, handler, http.MethodDelete, scriptPath, "")
+	if deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want 204: %s", deleted.Code, deleted.Body)
+	}
+	if _, err := os.Stat(run.LogPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("run log %q still exists after script delete: %v", run.LogPath, err)
+	}
+}
+
+func TestRunLogRejectsOutsidePath(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{})
+	script := seedScript(t, st, "Outside")
+	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	if err := st.FinishRun(t.Context(), runID, &scripts.Run{
+		Status: scripts.StatusSuccess, ExitCode: 0, LogPath: "/etc/passwd",
+	}); err != nil {
+		t.Fatalf("finish run: %v", err)
+	}
+
+	rec := doScriptRequest(t, srv.Handler(), http.MethodGet,
+		"/api/runs/"+strconv.FormatInt(runID, 10)+"/log", "")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("outside log status = %d, want 404: %s", rec.Code, rec.Body)
+	}
+	if code := decodeScriptBody[errorBody](t, rec).Code; code != "no_log" {
+		t.Errorf("code = %q, want no_log", code)
+	}
+
+	runJSON := doScriptRequest(t, srv.Handler(), http.MethodGet,
+		"/api/runs/"+strconv.FormatInt(runID, 10), "")
+	if runJSON.Code != http.StatusOK {
+		t.Fatalf("get run status = %d, want 200", runJSON.Code)
+	}
+	if strings.Contains(runJSON.Body.String(), "logPath") {
+		t.Errorf("run JSON leaks log path: %s", runJSON.Body)
+	}
+}
+
+func TestRunStreamUntrackedRunningSendsFailed(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{})
+	script := seedScript(t, st, "Lost")
+	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		ts.URL+"/api/stream/runs/"+strconv.FormatInt(runID, 10), http.NoBody)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "test"})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+
+	scanner := bufio.NewScanner(resp.Body)
+	if prelude := readBlock(t, scanner); len(prelude) != 2 {
+		t.Fatalf("prelude = %q, want retry/connected", prelude)
+	}
+	done := readBlock(t, scanner)
+	if len(done) < 2 || done[0] != "event: done" {
+		t.Fatalf("frame = %q, want done", done)
+	}
+	var payload doneBody
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(done[len(done)-1], "data: ")), &payload); err != nil {
+		t.Fatalf("decode done: %v", err)
+	}
+	if payload.Status != scripts.StatusFailed {
+		t.Errorf("done = %+v, want failed for an untracked running row", payload)
+	}
+	if scanner.Scan() {
+		t.Error("stream continued after the synthesized done")
+	}
+}
+
+func TestStreamRunSynthesizesDoneFromStore(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{})
+	script := seedScript(t, st, "Synthetic")
+	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	finished := make(chan struct{})
+	out := srv.streamRun(t.Context(), make(chan Event), finished, runID)
+
+	// Фиксируем итог и закрываем канал так же, как это делает executeRun.
+	if err := st.FinishRun(t.Context(), runID, &scripts.Run{
+		Status: scripts.StatusSuccess, ExitCode: 0,
+	}); err != nil {
+		t.Fatalf("finish run: %v", err)
+	}
+	close(finished)
+
+	event := receive(t, out)
+	if event.Name != eventDone {
+		t.Fatalf("event = %+v, want done", event)
+	}
+	payload, ok := event.Data.(doneBody)
+	if !ok {
+		t.Fatalf("done data = %T, want doneBody", event.Data)
+	}
+	if payload.Status != scripts.StatusSuccess || payload.ExitCode != 0 {
+		t.Errorf("done = %+v, want success/0", payload)
+	}
+	if _, ok := <-out; ok {
+		t.Error("stream stayed open after the synthesized done")
+	}
+}
+
+func TestScriptRunPanics(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	srv, st, broker := newScriptServerWith(t, &fakeExecutor{gate: gate, panics: true}, scripts.Config{})
+	script := seedScript(t, st, "Panic")
+	runID := runScript(t, srv, script.ID)
+	events, unsubscribe := broker.SubscribeTopic(runTopic(runID))
+	t.Cleanup(unsubscribe)
+
+	close(gate)
+	event := receive(t, events)
+	if event.Name != eventDone {
+		t.Fatalf("event = %+v, want done", event)
+	}
+	payload, ok := event.Data.(doneBody)
+	if !ok {
+		t.Fatalf("done data = %T, want doneBody", event.Data)
+	}
+	if payload.Status != scripts.StatusFailed || payload.ExitCode != -1 {
+		t.Errorf("done = %+v, want failed/-1", payload)
+	}
+	if run := waitRunTerminal(t, st, runID); run.Status != scripts.StatusFailed || run.ExitCode != -1 {
+		t.Errorf("stored run = %+v, want failed/-1", run)
+	}
+	waitRunFree(t, srv, script.ID)
+
+	health := doScriptRequest(t, srv.Handler(), http.MethodGet, "/api/health", "")
+	if health.Code != http.StatusOK {
+		t.Errorf("health after panic = %d, want 200", health.Code)
+	}
+}
+
+func TestRunCancelPending(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	defer release()
+
+	srv, st, _ := newScriptServerWith(t, &fakeExecutor{gate: gate, ignoreKill: true}, scripts.Config{})
+	srv.cancelWait = 20 * time.Millisecond
+	script := seedScript(t, st, "Stubborn")
+	runID := runScript(t, srv, script.ID)
+
+	rec := doScriptRequest(t, srv.Handler(), http.MethodPost,
+		"/api/runs/"+strconv.FormatInt(runID, 10)+"/cancel", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("cancel status = %d, want 409: %s", rec.Code, rec.Body)
+	}
+	if code := decodeScriptBody[runConflictBody](t, rec).Code; code != "cancel_pending" {
+		t.Errorf("code = %q, want cancel_pending", code)
+	}
+
+	// Отпускаем процесс: отмена уже доставлена, итог обязан записаться.
+	release()
+	if run := waitRunTerminal(t, st, runID); run.Status != scripts.StatusCanceled {
+		t.Errorf("status = %q, want canceled", run.Status)
+	}
+}
+
+func TestRunFinishAfterScriptDeleted(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	srv, st, broker := newScriptServerWith(t, &fakeExecutor{gate: gate}, scripts.Config{})
+	script := seedScript(t, st, "Vanishing")
+	runID := runScript(t, srv, script.ID)
+	events, unsubscribe := broker.SubscribeTopic(runTopic(runID))
+	t.Cleanup(unsubscribe)
+
+	// Удаление в обход HTTP: маршрут такое запрещает, но каскад базы может
+	// убрать запись запуска, пока процесс ещё идёт.
+	if err := st.DeleteScript(t.Context(), script.ID); err != nil {
+		t.Fatalf("delete script: %v", err)
+	}
+	close(gate)
+
+	if event := receive(t, events); event.Name != eventDone {
+		t.Fatalf("event = %+v, want done", event)
+	}
+	waitRunFree(t, srv, script.ID)
+
+	if _, err := st.GetRun(t.Context(), runID); !errors.Is(err, errs.ErrNotFound) {
+		t.Errorf("GetRun() error = %v, want errs.ErrNotFound", err)
+	}
+	health := doScriptRequest(t, srv.Handler(), http.MethodGet, "/api/health", "")
+	if health.Code != http.StatusOK {
+		t.Errorf("health after script delete = %d, want 200", health.Code)
+	}
+}
+
+func TestWaitRunsWaitsForRuns(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	t.Cleanup(func() { close(gate) })
+	srv, st, _ := newScriptServerWith(t, &fakeExecutor{gate: gate}, scripts.Config{})
+	script := seedScript(t, st, "Drain")
+	runID := runScript(t, srv, script.ID)
+
+	srv.CancelRuns(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := srv.WaitRuns(ctx); err != nil {
+		t.Fatalf("WaitRuns() = %v, want nil", err)
+	}
+	if run := waitRunTerminal(t, st, runID); run.Status != scripts.StatusCanceled {
+		t.Errorf("status = %q, want canceled", run.Status)
+	}
+	if err := srv.WaitRuns(ctx); err != nil {
+		t.Errorf("WaitRuns() without runs = %v, want nil", err)
+	}
+}
+
+func TestTailLines(t *testing.T) {
+	t.Parallel()
+
+	logDir := t.TempDir()
+	path := filepath.Join(logDir, "run.log")
+	lines := make([]string, 0, 250)
+	for index := range 250 {
+		lines = append(lines, "line "+strconv.Itoa(index))
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+	tail := tailLines(path, logDir, 200)
+	if len(tail) != 200 {
+		t.Fatalf("tail lines = %d, want 200", len(tail))
+	}
+	if tail[0] != "line 50" || tail[len(tail)-1] != "line 249" {
+		t.Errorf("tail bounds = %q..%q, want line 50..line 249", tail[0], tail[len(tail)-1])
+	}
+	if got := tailLines(filepath.Join(logDir, "missing.log"), logDir, 10); got != nil {
+		t.Errorf("missing log tail = %q, want nil", got)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.log")
+	if err := os.WriteFile(outside, []byte("secret\n"), 0o600); err != nil {
+		t.Fatalf("write outside log: %v", err)
+	}
+	if got := tailLines(outside, logDir, 10); got != nil {
+		t.Errorf("outside log tail = %q, want nil", got)
+	}
+}
+
+// TestFinishedRunPrunesHistory проверяет, что завершённый запуск просит
+// владельца подрезать историю не чаще заданного периода.
+func TestFinishedRunPrunesHistory(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{output: []string{"ok"}})
+	pruned := make(chan struct{}, 1)
+	srv.deps.RunPruner = func(context.Context) { pruned <- struct{}{} }
+	srv.pruneEvery = 1
+	script := seedScript(t, st, "Prune")
+	runID := runScript(t, srv, script.ID)
+	waitRunTerminal(t, st, runID)
+
+	select {
+	case <-pruned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("finished run did not trigger history pruning")
+	}
+}

@@ -1,0 +1,929 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"bellhop/internal/errs"
+	"bellhop/internal/push"
+	"bellhop/internal/scripts"
+)
+
+const (
+	// maxScriptBody — предел тела запроса скрипта в байтах.
+	maxScriptBody = 64 << 10
+	// defaultRunListLimit — сколько запусков отдаётся без параметра limit.
+	defaultRunListLimit = 50
+	// minRunListLimit и maxRunListLimit ограничивают параметр limit.
+	minRunListLimit = 1
+	maxRunListLimit = 200
+	// defaultCancelWait — сколько ручка отмены ждёт записи терминального статуса.
+	defaultCancelWait = 5 * time.Second
+	// replayLineLimit — сколько строк лога отдаётся при повторной подписке.
+	replayLineLimit = 200
+	// replayMaxBytes — окно чтения хвоста лога с конца файла: логи и так
+	// ограничены BELLHOP_RUN_LOG_MAX, а больше мегабайта на переподключение
+	// не нужно.
+	replayMaxBytes int64 = 10 << 20
+	// topicRunPrefix — префикс темы запуска; сама тема — "run:<id>".
+	topicRunPrefix = "run:"
+	// eventLine и eventDone — имена событий SSE запуска.
+	eventLine = "line"
+	eventDone = "done"
+	// notifySuccessTitle и notifyFailedTitle — заголовки push о завершении.
+	notifySuccessTitle = "Скрипт завершён"
+	notifyFailedTitle  = "Скрипт не выполнен"
+	// opportunisticPruneEvery — как часто завершённый запуск просит
+	// подрезать историю: чистка на каждый запуск была бы лишним запросом.
+	opportunisticPruneEvery = 10
+)
+
+// runRegistry — активные запуски: скрипт → запуск, отмена и канал завершения.
+// Мьютекс закрывает проверку занятости и регистрацию: два запроса к одному
+// скрипту не могут одновременно пройти проверку и стартовать процесс.
+type runRegistry struct {
+	mu      sync.Mutex
+	active  map[int64]int64
+	cancels map[int64]context.CancelFunc
+	done    map[int64]chan struct{}
+}
+
+// scriptPatch — поля скрипта, которые можно изменить; nil означает «не менять».
+type scriptPatch struct {
+	Name           *string       `json:"name"`
+	Description    *string       `json:"description"`
+	Kind           *scripts.Kind `json:"kind"`
+	Path           *string       `json:"path"`
+	Inline         *string       `json:"inline"`
+	Args           *[]string     `json:"args"`
+	Workdir        *string       `json:"workdir"`
+	EnvFile        *string       `json:"envFile"`
+	TimeoutSec     *int          `json:"timeoutSec"`
+	RequireConfirm *bool         `json:"requireConfirm"`
+	Dangerous      *bool         `json:"dangerous"`
+	Notify         *bool         `json:"notify"`
+	Group          *string       `json:"group"`
+	Enabled        *bool         `json:"enabled"`
+}
+
+// lineBody — данные события line.
+type lineBody struct {
+	Line string `json:"line"`
+}
+
+// doneBody — данные события done завершённого запуска.
+type doneBody struct {
+	Status   string `json:"status"`
+	ExitCode int    `json:"exitCode"`
+}
+
+// runStartedBody — ответ POST /api/scripts/{id}/run.
+type runStartedBody struct {
+	RunID int64 `json:"runId"`
+}
+
+// runConflictBody — ответ на конфликт запуска: занятый скрипт или лимит.
+type runConflictBody struct {
+	Code  string `json:"code"`
+	RunID int64  `json:"runId,omitempty"`
+}
+
+// newRunRegistry создаёт пустой реестр активных запусков.
+func newRunRegistry() *runRegistry {
+	return &runRegistry{
+		active:  make(map[int64]int64),
+		cancels: make(map[int64]context.CancelFunc),
+		done:    make(map[int64]chan struct{}),
+	}
+}
+
+// finish снимает регистрацию запуска и будит ожидающих его завершения.
+func (reg *runRegistry) finish(scriptID, runID int64) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+
+	if activeID, found := reg.active[scriptID]; found && activeID == runID {
+		delete(reg.active, scriptID)
+	}
+	delete(reg.cancels, runID)
+	if done, found := reg.done[runID]; found {
+		close(done)
+		delete(reg.done, runID)
+	}
+}
+
+// finished возвращает канал завершения запуска, если сервер его отслеживает.
+func (reg *runRegistry) finished(runID int64) (<-chan struct{}, bool) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+
+	done, found := reg.done[runID]
+
+	return done, found
+}
+
+// activeRun сообщает ID запуска, занимающего скрипт.
+func (reg *runRegistry) activeRun(scriptID int64) (int64, bool) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+
+	runID, found := reg.active[scriptID]
+
+	return runID, found
+}
+
+// snapshot копирует отмены и каналы завершения под мьютексом, чтобы ожидание
+// не держало блокировку.
+func (reg *runRegistry) snapshot() ([]context.CancelFunc, []<-chan struct{}) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+
+	cancels := make([]context.CancelFunc, 0, len(reg.cancels))
+	for _, cancel := range reg.cancels {
+		cancels = append(cancels, cancel)
+	}
+	waiters := make([]<-chan struct{}, 0, len(reg.done))
+	for _, done := range reg.done {
+		waiters = append(waiters, done)
+	}
+
+	return cancels, waiters
+}
+
+// CancelRuns отменяет все активные запуски. Вызывается при остановке сервиса,
+// чтобы процессы получили Kill, а их итог успел попасть в базу.
+func (srv *Server) CancelRuns(ctx context.Context) {
+	cancels, _ := srv.runs.snapshot()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	if len(cancels) > 0 {
+		srv.deps.Logger.InfoContext(ctx, "cancelling active runs", "runs", len(cancels))
+	}
+}
+
+// WaitRuns ждёт завершения запусков, активных на момент вызова, до отмены ctx.
+// Таймаут означает, что их записи останутся в running до стартовой сверки.
+func (srv *Server) WaitRuns(ctx context.Context) error {
+	_, waiters := srv.runs.snapshot()
+	for _, done := range waiters {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+
+	return nil
+}
+
+// registerScriptRoutes добавляет маршруты реестра скриптов и запусков.
+func (srv *Server) registerScriptRoutes() {
+	srv.mux.HandleFunc("GET /api/scripts", srv.requireSession(srv.handleScriptsList))
+	srv.mux.HandleFunc("POST /api/scripts", srv.requireSession(srv.handleScriptCreate))
+	srv.mux.HandleFunc("PATCH /api/scripts/{id}", srv.requireSession(srv.handleScriptPatch))
+	srv.mux.HandleFunc("DELETE /api/scripts/{id}", srv.requireSession(srv.handleScriptDelete))
+	srv.mux.HandleFunc("POST /api/scripts/{id}/run", srv.requireSession(srv.handleScriptRun))
+	srv.mux.HandleFunc("GET /api/runs", srv.requireSession(srv.handleRunsList))
+	srv.mux.HandleFunc("GET /api/runs/{id}", srv.requireSession(srv.handleRunGet))
+	srv.mux.HandleFunc("POST /api/runs/{id}/cancel", srv.requireSession(srv.handleRunCancel))
+	srv.mux.HandleFunc("GET /api/runs/{id}/log", srv.requireSession(srv.handleRunLog))
+	srv.mux.HandleFunc("GET /api/stream/runs/{id}", srv.requireSession(srv.handleRunStream))
+}
+
+// handleScriptsList отдаёт все записи реестра.
+func (srv *Server) handleScriptsList(w http.ResponseWriter, r *http.Request) {
+	items, err := srv.deps.Store.ListScripts(r.Context())
+	if err != nil {
+		srv.writeInternalError(w, "list scripts", err)
+
+		return
+	}
+	srv.writeJSON(w, http.StatusOK, items)
+}
+
+// handleScriptCreate проверяет и сохраняет новый скрипт.
+func (srv *Server) handleScriptCreate(w http.ResponseWriter, r *http.Request) {
+	var input scripts.Script
+	if !srv.decodeScript(w, r, &input) {
+		return
+	}
+	normalized, err := srv.deps.Registry.Validate(input)
+	if err != nil {
+		srv.writeError(w, http.StatusUnprocessableEntity, "invalid_script", err.Error())
+
+		return
+	}
+	// Создание опасного скрипта — такое же опасное действие, как его запуск:
+	// без свежего step-up оно открывало бы обход проверки на запуске.
+	if normalized.Dangerous && !srv.requireStepUp(w, r) {
+		return
+	}
+	created, err := srv.deps.Store.CreateScript(r.Context(), &normalized)
+	if err != nil {
+		srv.writeInternalError(w, "create script", err)
+
+		return
+	}
+	srv.writeJSON(w, http.StatusCreated, created)
+}
+
+// handleScriptPatch меняет только присланные поля и сохраняет запись.
+func (srv *Server) handleScriptPatch(w http.ResponseWriter, r *http.Request) {
+	id, ok := parsePathID(r.PathValue("id"))
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "script id must be a positive number")
+
+		return
+	}
+	script, err := srv.deps.Store.GetScript(r.Context(), id)
+	if err != nil {
+		srv.writeStoreError(w, "get script", "script", err)
+
+		return
+	}
+	// Правка опасного скрипта требует step-up даже при выключении флага:
+	// иначе опасное действие можно было бы подготовить или ослабить без
+	// подтверждения.
+	confirmed := false
+	if script.Dangerous {
+		if !srv.requireStepUp(w, r) {
+			return
+		}
+		confirmed = true
+	}
+	var patch scriptPatch
+	if !srv.decodeScript(w, r, &patch) {
+		return
+	}
+	normalized, err := srv.deps.Registry.Validate(patch.apply(script))
+	if err != nil {
+		srv.writeError(w, http.StatusUnprocessableEntity, "invalid_script", err.Error())
+
+		return
+	}
+	// Включение dangerous на обычном скрипте — тоже опасное действие.
+	if normalized.Dangerous && !confirmed && !srv.requireStepUp(w, r) {
+		return
+	}
+	if err := srv.deps.Store.UpdateScript(r.Context(), &normalized); err != nil {
+		srv.writeStoreError(w, "update script", "script", err)
+
+		return
+	}
+	srv.writeJSON(w, http.StatusOK, normalized)
+}
+
+// handleScriptDelete удаляет скрипт, его запуски и файлы их логов. Активный
+// запуск блокирует удаление: процесс писал бы в удалённую запись.
+func (srv *Server) handleScriptDelete(w http.ResponseWriter, r *http.Request) {
+	id, ok := parsePathID(r.PathValue("id"))
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "script id must be a positive number")
+
+		return
+	}
+	if runID, busy := srv.runs.activeRun(id); busy {
+		srv.writeJSON(w, http.StatusConflict, runConflictBody{Code: "script_running", RunID: runID})
+
+		return
+	}
+	logs, err := srv.deps.Store.RunLogPaths(r.Context(), id)
+	if err != nil {
+		srv.writeInternalError(w, "script run logs", err)
+
+		return
+	}
+	if err := srv.deps.Store.DeleteScript(r.Context(), id); err != nil {
+		srv.writeStoreError(w, "delete script", "script", err)
+
+		return
+	}
+	if err := scripts.RemoveLogFiles(logs); err != nil {
+		srv.deps.Logger.Warn("remove run logs", "script_id", id, "error", err)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleScriptRun регистрирует запуск и отвечает 202; выполнение идёт в горутине.
+func (srv *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
+	id, ok := parsePathID(r.PathValue("id"))
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "script id must be a positive number")
+
+		return
+	}
+	script, err := srv.deps.Store.GetScript(r.Context(), id)
+	if err != nil {
+		srv.writeStoreError(w, "get script", "script", err)
+
+		return
+	}
+	// Спецификация требует свежий passkey-ассерт для опасных скриптов: без
+	// step-up такой запуск не начинается.
+	if script.Dangerous && !srv.requireStepUp(w, r) {
+		return
+	}
+	srv.startRun(w, r, script)
+}
+
+// startRun занимает слот запуска, отвечает 202 и уходит в горутину. Проверки
+// занятости и лимита идут под мьютексом вместе с записью в базу, поэтому
+// ответ на конфликт всегда предшествует старту процесса. Горутина стартует
+// раньше записи ответа: паника исполнения не должна оставить запись без
+// обработчика.
+//
+//nolint:gocritic // Script передаётся по значению по контракту API.
+func (srv *Server) startRun(w http.ResponseWriter, r *http.Request, script scripts.Script) {
+	if !script.Enabled {
+		srv.writeJSON(w, http.StatusConflict, runConflictBody{Code: "script_disabled"})
+
+		return
+	}
+	srv.runs.mu.Lock()
+	if activeID, found := srv.runs.active[script.ID]; found {
+		srv.runs.mu.Unlock()
+		srv.writeJSON(w, http.StatusConflict, runConflictBody{Code: "already_running", RunID: activeID})
+
+		return
+	}
+	if len(srv.runs.active) >= srv.deps.Runner.MaxConcurrent() {
+		srv.runs.mu.Unlock()
+		srv.writeJSON(w, http.StatusConflict, runConflictBody{Code: "too_many_runs"})
+
+		return
+	}
+	runID, err := srv.deps.Store.StartRun(r.Context(), script.ID, r.UserAgent(), srv.clientIP(r))
+	if err != nil {
+		srv.runs.mu.Unlock()
+		srv.writeStoreError(w, "start run", "script", err)
+
+		return
+	}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	srv.runs.active[script.ID] = runID
+	srv.runs.cancels[runID] = cancel
+	srv.runs.done[runID] = make(chan struct{})
+	srv.runs.mu.Unlock()
+
+	go srv.executeRun(runCtx, cancel, runID, script)
+	srv.writeJSON(w, http.StatusAccepted, runStartedBody{RunID: runID})
+}
+
+// executeRun исполняет скрипт, пишет итог и раздаёт вывод в тему запуска.
+// Событие line может потеряться при переполнении буфера подписчика, поэтому
+// авторитетный done публикуется последним и дублируется каналом завершения
+// запуска: поток перечитывает итог из базы (см. streamRun).
+//
+//nolint:gocritic // Script передаётся по значению по контракту API.
+func (srv *Server) executeRun(ctx context.Context, cancel context.CancelFunc, runID int64, script scripts.Script) {
+	defer cancel()
+	defer srv.runs.finish(script.ID, runID)
+
+	topic := runTopic(runID)
+	sequence := 0
+	nextID := func() string {
+		sequence++
+		return strconv.Itoa(sequence)
+	}
+	// Паника исполнителя не должна оставлять запись в running и подписчиков
+	// без done: закрываем запуск и публикуем итог.
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		srv.deps.Logger.Error("run panicked",
+			"run", runID, "script_id", script.ID,
+			"recover", rec, "stack", string(debug.Stack()),
+		)
+		failed := scripts.Run{
+			ScriptID:   script.ID,
+			Status:     scripts.StatusFailed,
+			ExitCode:   -1,
+			FinishedAt: time.Now().UTC(),
+		}
+		srv.finishRun(ctx, runID, &failed)
+		srv.pruneRunsAfterFinish(ctx)
+		srv.publishDone(topic, nextID(), failed.Status, failed.ExitCode)
+	}()
+
+	run, err := srv.deps.Runner.Run(ctx, script, func(line string) {
+		srv.deps.Broker.PublishTopic(topic, Event{ID: nextID(), Name: eventLine, Data: lineBody{Line: line}})
+	})
+	if err != nil {
+		srv.deps.Logger.Warn("run not started", "run", runID, "script_id", script.ID, "error", err)
+	}
+	run.ID, run.ScriptID = runID, script.ID
+	srv.finishRun(ctx, runID, &run)
+	srv.pruneRunsAfterFinish(ctx)
+	srv.publishDone(topic, nextID(), run.Status, run.ExitCode)
+	srv.notifyRunFinished(&script, &run)
+}
+
+// notifyRunFinished ставит уведомление о завершении запуска, если скрипт его
+// просит и WebPush включён. Рассылка асинхронная: завершение запуска не ждёт
+// push-сервисы.
+func (srv *Server) notifyRunFinished(script *scripts.Script, run *scripts.Run) {
+	if !script.Notify || srv.deps.Push == nil {
+		return
+	}
+	title := notifyFailedTitle
+	if run.Status == scripts.StatusSuccess {
+		title = notifySuccessTitle
+	}
+	duration := formatRunDuration(run.FinishedAt.Sub(run.StartedAt))
+	srv.deps.Push.NotifyAsync(push.Payload{
+		Title: title,
+		Body:  script.Name + " · код " + strconv.Itoa(run.ExitCode) + " · " + duration,
+		URL:   "/runs/" + strconv.FormatInt(run.ID, 10),
+	})
+}
+
+// formatRunDuration печатает длительность запуска компактно: «3s», «1m 3s»,
+// «2h 5m 9s». Отрицательная длительность (неизвестные отметки времени) даёт
+// «0s», а не знак минус.
+func formatRunDuration(d time.Duration) string {
+	seconds := max(int64(d.Round(time.Second)/time.Second), 0)
+	minutes, seconds := seconds/60, seconds%60
+	hours, minutes := minutes/60, minutes%60
+	switch {
+	case hours > 0:
+		return fmt.Sprintf("%dh %dm %ds", hours, minutes, seconds)
+	case minutes > 0:
+		return fmt.Sprintf("%dm %ds", minutes, seconds)
+	default:
+		return fmt.Sprintf("%ds", seconds)
+	}
+}
+
+// finishRun записывает итог запуска. Удалённая запись (скрипт убрали во время
+// запуска) не считается сбоем: каскад уже удалил её из базы.
+func (srv *Server) finishRun(ctx context.Context, runID int64, run *scripts.Run) {
+	if err := srv.deps.Store.FinishRun(context.WithoutCancel(ctx), runID, run); err != nil {
+		if errors.Is(err, errs.ErrNotFound) {
+			srv.deps.Logger.Debug("run row is gone", "run", runID)
+
+			return
+		}
+		srv.deps.Logger.Error("finish run", "run", runID, "error", err)
+	}
+}
+
+// pruneRunsAfterFinish просит владельца подрезать историю запусков после
+// каждого pruneEvery-го завершённого запуска. Чистка идёт в горутине запуска:
+// HTTP-ответ давно отправлен, а следующий запуск не ждёт базы.
+func (srv *Server) pruneRunsAfterFinish(ctx context.Context) {
+	if srv.deps.RunPruner == nil || srv.pruneEvery == 0 {
+		return
+	}
+	if srv.finishedRuns.Add(1)%srv.pruneEvery != 0 {
+		return
+	}
+	srv.deps.RunPruner(context.WithoutCancel(ctx))
+}
+
+// publishDone публикует итог запуска в его тему.
+func (srv *Server) publishDone(topic, eventID, status string, exitCode int) {
+	srv.deps.Broker.PublishTopic(topic, Event{
+		ID:   eventID,
+		Name: eventDone,
+		Data: doneBody{Status: status, ExitCode: exitCode},
+	})
+}
+
+// handleRunsList отдаёт последние запуски с фильтром по скрипту.
+func (srv *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	scriptID, ok := parseScriptFilter(query.Get("script_id"))
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "script_id must be a non-negative number")
+
+		return
+	}
+	limit, ok := parseRunLimit(query.Get("limit"))
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_limit", "limit must be a number")
+
+		return
+	}
+	items, err := srv.deps.Store.ListRuns(r.Context(), scriptID, limit)
+	if err != nil {
+		srv.writeInternalError(w, "list runs", err)
+
+		return
+	}
+	srv.writeJSON(w, http.StatusOK, items)
+}
+
+// handleRunGet отдаёт один запуск.
+func (srv *Server) handleRunGet(w http.ResponseWriter, r *http.Request) {
+	id, ok := parsePathID(r.PathValue("id"))
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "run id must be a positive number")
+
+		return
+	}
+	run, err := srv.deps.Store.GetRun(r.Context(), id)
+	if err != nil {
+		srv.writeStoreError(w, "get run", "run", err)
+
+		return
+	}
+	srv.writeJSON(w, http.StatusOK, run)
+}
+
+// handleRunCancel отменяет активный запуск и ждёт записи итога. Ответ 204
+// означает, что GET /api/runs/{id} уже отдаст терминальный статус; 409
+// not_running — запуск завершён, not_active — сервер его не отслеживает,
+// cancel_pending — процесс не завершился за отведённое время.
+func (srv *Server) handleRunCancel(w http.ResponseWriter, r *http.Request) {
+	id, ok := parsePathID(r.PathValue("id"))
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "run id must be a positive number")
+
+		return
+	}
+	run, err := srv.deps.Store.GetRun(r.Context(), id)
+	if err != nil {
+		srv.writeStoreError(w, "get run", "run", err)
+
+		return
+	}
+	if run.Status != scripts.StatusRunning {
+		srv.writeError(w, http.StatusConflict, "not_running", "run has already finished")
+
+		return
+	}
+
+	srv.runs.mu.Lock()
+	cancel := srv.runs.cancels[id]
+	done := srv.runs.done[id]
+	srv.runs.mu.Unlock()
+	if cancel == nil {
+		// Запись running без активного запуска: прошлый процесс упал или
+		// запуск уже снят с учёта. Отменять нечего.
+		srv.writeError(w, http.StatusConflict, "not_active", "run is not active")
+
+		return
+	}
+	cancel()
+	timedOut := false
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(srv.cancelWait):
+			timedOut = true
+		case <-r.Context().Done():
+			return
+		}
+	}
+	if timedOut {
+		srv.writeCancelTimeout(w, r, id)
+
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// writeCancelTimeout дочитывает состояние после таймаута ожидания: успевший
+// завершиться запуск отдаёт 204, ещё идущий — 409 cancel_pending.
+func (srv *Server) writeCancelTimeout(w http.ResponseWriter, r *http.Request, runID int64) {
+	srv.deps.Logger.Warn("cancel wait timeout", "run", runID)
+
+	run, err := srv.deps.Store.GetRun(r.Context(), runID)
+	if err != nil {
+		srv.writeStoreError(w, "get run", "run", err)
+
+		return
+	}
+	if run.Status == scripts.StatusRunning {
+		srv.writeError(w, http.StatusConflict, "cancel_pending", "run is still finishing")
+
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRunLog отдаёт файл лога запуска как text/plain.
+func (srv *Server) handleRunLog(w http.ResponseWriter, r *http.Request) {
+	id, ok := parsePathID(r.PathValue("id"))
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "run id must be a positive number")
+
+		return
+	}
+	run, err := srv.deps.Store.GetRun(r.Context(), id)
+	if err != nil {
+		srv.writeStoreError(w, "get run", "run", err)
+
+		return
+	}
+	if !logPathInDir(srv.deps.Runner.LogDir(), run.LogPath) {
+		srv.writeError(w, http.StatusNotFound, "no_log", "log file is missing")
+
+		return
+	}
+	file, err := os.Open(filepath.Clean(run.LogPath))
+	if err != nil {
+		srv.writeError(w, http.StatusNotFound, "no_log", "log file is missing")
+
+		return
+	}
+	defer file.Close() //nolint:errcheck // закрытие файла только на чтение не влияет на ответ.
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	if _, err := io.Copy(w, file); err != nil {
+		srv.deps.Logger.Warn("write run log", "run", id, "error", err)
+	}
+}
+
+// handleRunStream отдаёт вывод запуска: хвост лога завершённого запуска или
+// живую тему, пока не придёт done либо клиент не отключится.
+func (srv *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
+	id, ok := parsePathID(r.PathValue("id"))
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "run id must be a positive number")
+
+		return
+	}
+	// Подписка раньше чтения статуса: done, опубликованный после завершения
+	// записи в базу, не потеряется между проверкой и подпиской.
+	events, unsubscribe := srv.deps.Broker.SubscribeTopic(runTopic(id))
+	defer unsubscribe()
+
+	run, err := srv.deps.Store.GetRun(r.Context(), id)
+	if err != nil {
+		srv.writeStoreError(w, "get run", "run", err)
+
+		return
+	}
+	if run.Status != scripts.StatusRunning {
+		srv.serveSSE(w, r, replayRun(run, srv.deps.Runner.LogDir()))
+
+		return
+	}
+	finished, tracked := srv.runs.finished(id)
+	if !tracked {
+		// Запись running без активного запуска: падение прошлого процесса или
+		// гонка завершения. Закрываем поток авторитетным done, а не висим.
+		srv.serveSSE(w, r, srv.finalDone(r.Context(), id))
+
+		return
+	}
+	srv.serveSSE(w, r, srv.streamRun(r.Context(), events, finished, id))
+}
+
+// replayRun отдаёт хвост лога завершённого запуска и событие done.
+func replayRun(run scripts.Run, logDir string) <-chan Event { //nolint:gocritic // Run передаётся по значению из выборки базы.
+	out := make(chan Event, replayLineLimit+1)
+	sequence := 0
+	nextID := func() string {
+		sequence++
+		return strconv.Itoa(sequence)
+	}
+	for _, line := range tailLines(run.LogPath, logDir, replayLineLimit) {
+		out <- Event{ID: nextID(), Name: eventLine, Data: lineBody{Line: line}}
+	}
+	out <- Event{ID: nextID(), Name: eventDone, Data: doneBody{Status: run.Status, ExitCode: run.ExitCode}}
+	close(out)
+
+	return out
+}
+
+// streamRun объединяет живые события темы с завершением запуска. Событие line
+// может потеряться в буфере подписчика, а done обязано дойти: если брокер его
+// вытеснил, итог перечитывается из базы по закрытию канала запуска.
+func (srv *Server) streamRun(ctx context.Context, source <-chan Event, finished <-chan struct{}, runID int64) <-chan Event {
+	out := make(chan Event, brokerBuffer)
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-finished:
+				srv.sendFinalDone(ctx, out, runID)
+
+				return
+			case ev, ok := <-source:
+				if !ok {
+					return
+				}
+				select {
+				case out <- ev:
+				case <-ctx.Done():
+					return
+				}
+				if ev.Name == eventDone {
+					return
+				}
+			}
+		}
+	}()
+
+	return out
+}
+
+// sendFinalDone отдаёт авторитетный итог запуска из базы.
+func (srv *Server) sendFinalDone(ctx context.Context, out chan<- Event, runID int64) {
+	status, exitCode := srv.finalStatus(ctx, runID)
+	select {
+	case out <- Event{Name: eventDone, Data: doneBody{Status: status, ExitCode: exitCode}}:
+	case <-ctx.Done():
+	}
+}
+
+// finalDone отдаёт один кадр done по состоянию записи.
+func (srv *Server) finalDone(ctx context.Context, runID int64) <-chan Event {
+	out := make(chan Event, 1)
+	status, exitCode := srv.finalStatus(ctx, runID)
+	out <- Event{Name: eventDone, Data: doneBody{Status: status, ExitCode: exitCode}}
+	close(out)
+
+	return out
+}
+
+// finalStatus читает итог запуска; запись, всё ещё числящаяся running,
+// считается failed: живого запуска за ней нет.
+func (srv *Server) finalStatus(ctx context.Context, runID int64) (string, int) {
+	run, err := srv.deps.Store.GetRun(context.WithoutCancel(ctx), runID)
+	if err != nil || run.Status == scripts.StatusRunning {
+		return scripts.StatusFailed, -1
+	}
+
+	return run.Status, run.ExitCode
+}
+
+// tailLines читает до limit последних строк файла, просматривая не больше
+// replayMaxBytes с конца. Путь обязан лежать внутри каталога логов: запись в
+// базе не должна давать чтение произвольного файла. Отсутствующий файл даёт
+// пустой хвост.
+func tailLines(path, dir string, limit int) []string {
+	if limit <= 0 || !logPathInDir(dir, path) {
+		return nil
+	}
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return nil
+	}
+	defer file.Close() //nolint:errcheck // файл только читается.
+
+	info, err := file.Stat()
+	if err != nil {
+		return nil
+	}
+	size := info.Size()
+	start := max(size-replayMaxBytes, 0)
+	data := make([]byte, size-start)
+	if _, err := file.ReadAt(data, start); err != nil && !errors.Is(err, io.EOF) {
+		return nil
+	}
+	lines := strings.Split(string(data), "\n")
+	if start > 0 && len(lines) > 0 {
+		// Первая строка окна обрезана: её начало осталось в файле.
+		lines = lines[1:]
+	}
+	if last := len(lines) - 1; last >= 0 && lines[last] == "" {
+		lines = lines[:last]
+	}
+	if len(lines) > limit {
+		lines = lines[len(lines)-limit:]
+	}
+
+	return lines
+}
+
+// runTopic возвращает тему SSE запуска.
+func runTopic(id int64) string {
+	return topicRunPrefix + strconv.FormatInt(id, 10)
+}
+
+// logPathInDir проверяет, что путь лога абсолютен и лежит внутри каталога,
+// которым владеет раннер.
+func logPathInDir(dir, path string) bool {
+	if path == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// apply накладывает заданные поля на загруженный скрипт.
+func (patch *scriptPatch) apply(script scripts.Script) scripts.Script { //nolint:gocritic // Script передаётся по значению по контракту API.
+	if patch.Name != nil {
+		script.Name = *patch.Name
+	}
+	if patch.Description != nil {
+		script.Description = *patch.Description
+	}
+	if patch.Kind != nil {
+		script.Kind = *patch.Kind
+	}
+	if patch.Path != nil {
+		script.Path = *patch.Path
+	}
+	if patch.Inline != nil {
+		script.Inline = *patch.Inline
+	}
+	if patch.Args != nil {
+		script.Args = *patch.Args
+	}
+	if patch.Workdir != nil {
+		script.Workdir = *patch.Workdir
+	}
+	if patch.EnvFile != nil {
+		script.EnvFile = *patch.EnvFile
+	}
+	if patch.TimeoutSec != nil {
+		script.TimeoutSec = *patch.TimeoutSec
+	}
+	if patch.RequireConfirm != nil {
+		script.RequireConfirm = *patch.RequireConfirm
+	}
+	if patch.Dangerous != nil {
+		script.Dangerous = *patch.Dangerous
+	}
+	if patch.Notify != nil {
+		script.Notify = *patch.Notify
+	}
+	if patch.Group != nil {
+		script.Group = *patch.Group
+	}
+	if patch.Enabled != nil {
+		script.Enabled = *patch.Enabled
+	}
+
+	return script
+}
+
+// decodeScript читает JSON скрипта с ограничением размера тела.
+func (srv *Server) decodeScript(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return srv.decodeJSON(w, r, dst, maxScriptBody)
+}
+
+// parsePathID разбирает положительный идентификатор из пути.
+func parsePathID(raw string) (int64, bool) {
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+
+	return id, true
+}
+
+// parseScriptFilter разбирает script_id: пустое значение означает все скрипты.
+func parseScriptFilter(raw string) (int64, bool) {
+	if raw == "" {
+		return 0, true
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id < 0 {
+		return 0, false
+	}
+
+	return id, true
+}
+
+// parseRunLimit разбирает limit и зажимает его в диапазон 1..200.
+func parseRunLimit(raw string) (int, bool) {
+	if raw == "" {
+		return defaultRunListLimit, true
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, false
+	}
+
+	return min(max(limit, minRunListLimit), maxRunListLimit), true
+}
+
+// writeStoreError переводит отсутствие записи в 404, остальное — во 500.
+func (srv *Server) writeStoreError(w http.ResponseWriter, operation, entity string, err error) {
+	if errors.Is(err, errs.ErrNotFound) {
+		srv.writeError(w, http.StatusNotFound, "not_found", entity+" not found")
+
+		return
+	}
+	srv.writeInternalError(w, operation, err)
+}
+
+// writeInternalError логирует сбой и отвечает внутренней ошибкой.
+func (srv *Server) writeInternalError(w http.ResponseWriter, operation string, err error) {
+	srv.deps.Logger.Error(operation, "error", err)
+	srv.writeError(w, http.StatusInternalServerError, "internal", "internal error")
+}

@@ -1,0 +1,38 @@
+# Bellhop — панель управления сервером.
+#
+# Сервис намеренно работает от root: он управляет хостом, а не только собой.
+#   * Docker доступен через /var/run/docker.sock, который по умолчанию
+#     принадлежит root:root (членство в группе docker есть не везде и требует
+#     перелогина, а сокет всё равно даёт root-эквивалент);
+#   * скрипты из BELLHOP_SCRIPT_ROOTS исполняются от имени сервиса и должны
+#     уметь apt/systemctl/чтение системных файлов — под непривилегированным
+#     пользователем половина из них упадёт на правах;
+#   * база и логи запусков пишутся в /var/lib/bellhop (0700), пейринг и
+#     WebAuthn-церемонии тоже идут от этого пользователя.
+#
+# Поэтому hardening-опции (ProtectSystem=strict, ProtectHome=yes,
+# NoNewPrivileges=yes, PrivateTmp=yes, ReadWritePaths=...) сознательно НЕ
+# выставлены: они запрещают ровно то, ради чего сервис существует, — менять
+# систему. NoNewPrivileges вдобавок сломал бы setuid-утилиты (sudo, passwd)
+# внутри скриптов. Компенсация — сетевой периметр: панель слушает только
+# 127.0.0.1, наружу смотрит Caddy с HTTPS и HSTS, доступ — по одноразовому
+# QR-пейрингу (BELLHOP_PAIR_TTL).
+#
+# Documentation: замените <owner> на свой GitHub-аккаунт.
+
+[Unit]
+Description=Bellhop server panel
+Documentation=https://github.com/<owner>/bellhop
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=-/etc/bellhop/bellhop.env
+ExecStart=/usr/local/bin/bellhop serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

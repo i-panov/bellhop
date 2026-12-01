@@ -1,0 +1,30 @@
+# Caddyfile для Bellhop.
+#
+# Замените bellhop.example.com на свой домен: A/AAAA-запись должна указывать на
+# этот хост, а на роутере проброшены порты 80/tcp (ACME HTTP-01) и 443/tcp.
+# Caddy сам получает и продлевает сертификат Let's Encrypt.
+#
+# Панель ходит только по loopback: BELLHOP_LISTEN=127.0.0.1:8080. Порт 8080
+# наружу не публикуйте — ни через router port-forward, ни через `docker run -p`,
+# ни в firewall. Единственная точка входа — Caddy на 443.
+#
+# `flush_interval -1` обязателен для SSE: без него Caddy копит ответы в буфере
+# и живые логи/метрики «залипают» — данные приходят пачками по таймауту, а не
+# по мере записи. Минус означает «не буферизовать вообще».
+#
+# Compress-ответы Bellhop — статика SPA; SSE Caddy не сжимает. Если после
+# обновления Caddy поток всё же с задержкой, уберите поток из encode по пути.
+
+bellhop.example.com {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+	}
+	# flush_interval -1: не буферизовать; при желании ограничить доступ по IP/VPN
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}

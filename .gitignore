@@ -1,0 +1,7 @@
+.cache/
+bin/
+web/node_modules/
+web/dist/
+internal/webui/dist/
+.env
+*.tsbuildinfo
