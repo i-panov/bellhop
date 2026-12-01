@@ -76,6 +76,38 @@ function noContent(): Response {
 	return new Response(null, { status: 204 });
 }
 
+// optionalResponse отвечает за необязательные ветки: здоровье, passkey и push.
+// Вынесено из диспетчера, чтобы его сложность не росла с каждой подсистемой.
+function optionalResponse(
+	options: ServerOptions,
+	url: string,
+): Response | null {
+	if (url === "/api/health") {
+		return (
+			options.health?.() ?? jsonResponse({ status: "ok", version: "1.4.2" })
+		);
+	}
+	if (url === "/api/auth/passkey/register/begin") {
+		return options.registerBegin?.() ?? jsonResponse(registrationBegin);
+	}
+	if (url === "/api/auth/passkey/register/finish") {
+		return noContent();
+	}
+	if (url === "/api/stepup/begin") {
+		return options.stepUpBegin?.() ?? jsonResponse(authenticationBegin);
+	}
+	if (url === "/api/stepup/finish") {
+		return noContent();
+	}
+	if (url === "/api/push/vapid") {
+		return options.vapid?.() ?? jsonResponse({ publicKey: vapidKey });
+	}
+	if (url === "/api/push/subscribe") {
+		return noContent();
+	}
+	return null;
+}
+
 type ServerOptions = {
 	devices?: Device[];
 	sessionName?: string;
@@ -113,28 +145,12 @@ function createServer(options: ServerOptions = {}) {
 			}
 			return response;
 		}
-		if (url === "/api/health") {
-			return (
-				options.health?.() ?? jsonResponse({ status: "ok", version: "1.4.2" })
-			);
+		if (url === "/api/settings" && method === "GET") {
+			return jsonResponse({ metricsIntervalSec: 5 });
 		}
-		if (url === "/api/auth/passkey/register/begin") {
-			return options.registerBegin?.() ?? jsonResponse(registrationBegin);
-		}
-		if (url === "/api/auth/passkey/register/finish") {
-			return noContent();
-		}
-		if (url === "/api/stepup/begin") {
-			return options.stepUpBegin?.() ?? jsonResponse(authenticationBegin);
-		}
-		if (url === "/api/stepup/finish") {
-			return noContent();
-		}
-		if (url === "/api/push/vapid") {
-			return options.vapid?.() ?? jsonResponse({ publicKey: vapidKey });
-		}
-		if (url === "/api/push/subscribe") {
-			return noContent();
+		const optional = optionalResponse(options, url);
+		if (optional !== null) {
+			return optional;
 		}
 		return jsonResponse({ code: "not_found", message: "not found" }, 404);
 	};

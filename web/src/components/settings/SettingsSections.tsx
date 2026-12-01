@@ -1,10 +1,12 @@
 import { Link } from "@tanstack/react-router";
 
 import type { Device, Health, Session, SubsystemStatus } from "../../api/types";
+import type { MetricsIntervalScreen } from "../../hooks/useMetricsInterval";
 import { useOnline } from "../../hooks/useOnline";
 import type { NotificationPermissionState } from "../../hooks/usePush";
 import { formatStartedAt } from "../../lib/format";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { MonitoringSection } from "./MonitoringSection";
 
 const cardClass =
 	"space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4";
@@ -422,6 +424,7 @@ export type SettingsViewProps = {
 		onEnable: () => void;
 		onDisable: () => void;
 	};
+	monitoring: MetricsIntervalScreen;
 	logoutDialog: {
 		open: boolean;
 		busy: boolean;
@@ -436,6 +439,7 @@ export function SettingsView({
 	security,
 	devices,
 	push,
+	monitoring,
 	logoutDialog,
 }: SettingsViewProps) {
 	return (
@@ -468,6 +472,7 @@ export function SettingsView({
 					onEnable={push.onEnable}
 					onDisable={push.onDisable}
 				/>
+				<MonitoringSection state={monitoring} />
 				<AboutSection health={data.health} />
 			</div>
 

@@ -5,6 +5,7 @@ import {
 	SettingsErrorView,
 	SettingsView,
 } from "../../components/settings/SettingsSections";
+import { useMetricsInterval } from "../../hooks/useMetricsInterval";
 import { useSettingsScreen } from "../../hooks/useSettingsScreen";
 
 export const Route = createFileRoute("/_authed/settings")({
@@ -13,6 +14,7 @@ export const Route = createFileRoute("/_authed/settings")({
 
 function SettingsPage() {
 	const screen = useSettingsScreen();
+	const monitoring = useMetricsInterval();
 
 	if (screen.state.kind === "loading") {
 		return <LoadingState />;
@@ -62,6 +64,7 @@ function SettingsPage() {
 					screen.togglePush(false);
 				},
 			}}
+			monitoring={monitoring}
 			logoutDialog={{
 				open: screen.logoutOpen,
 				busy: screen.logoutBusy,

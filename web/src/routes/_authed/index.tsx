@@ -2,6 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 
 import type { Point, Run, Snapshot } from "../../api/types";
 import { MetricChart } from "../../components/MetricChart";
+import { ProcessesPanel } from "../../components/ProcessesPanel";
 import { RangeSwitch, rangeLabel } from "../../components/RangeSwitch";
 import { Tile, type TileTone } from "../../components/Tile";
 import { type MetricsRange, useMetrics } from "../../hooks/useMetrics";
@@ -287,6 +288,8 @@ function DashboardPage() {
 					<ChartCard series={series} range={range} onRangeChange={setRange} />
 				</>
 			)}
+
+			<ProcessesPanel />
 
 			<RecentRuns state={recent} />
 		</div>

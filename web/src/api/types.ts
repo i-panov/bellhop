@@ -90,6 +90,32 @@ export type Device = {
 
 export type SubsystemStatus = "ok" | "unavailable" | "disabled";
 
+// PanelSettings — изменяемые настройки панели. Ответ может содержать и другие
+// ключи: сервер добавляет их по мере появления новых настроек, клиент читает
+// только известные поля.
+export type PanelSettings = {
+	metricsIntervalSec: number;
+};
+
+// ProcessEntry — процесс в списке /api/processes. cpu — процент от всего CPU
+// хоста (одно занятое ядро из N даёт 100/N), rss — резидентная память в байтах.
+export type ProcessEntry = {
+	pid: number;
+	name: string;
+	cmdline: string;
+	cpu: number;
+	rss: number;
+	state: string;
+};
+
+// ProcessList — два среза одного и того же списка процессов: по CPU и по
+// памяти. Бэкенд считает его по запросу и отдаёт не больше десяти строк.
+export type ProcessList = {
+	generatedAt: string;
+	topCPU: ProcessEntry[];
+	topRAM: ProcessEntry[];
+};
+
 // Health — публичный статус панели. Секретов в ответе нет: версия и состояние
 // необязательных подсистем. subsystems может отсутствовать у старого сервера.
 export type Health = {

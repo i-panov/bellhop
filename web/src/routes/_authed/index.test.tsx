@@ -1,8 +1,21 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { invalidateSession } from "../../api/session";
-import type { Point, Run, Script, Snapshot } from "../../api/types";
+import type {
+	Point,
+	ProcessList,
+	Run,
+	Script,
+	Snapshot,
+} from "../../api/types";
+import { formatBytes } from "../../lib/format";
 import {
 	type FetchHandler,
 	jsonResponse,
@@ -124,12 +137,57 @@ const runs: Run[] = [
 	},
 ];
 
+const processList: ProcessList = {
+	generatedAt: "2026-12-01T18:39:44+03:00",
+	topCPU: [
+		{
+			pid: 2,
+			name: "bellhop",
+			cmdline: ".cache/smoke/bellhop serve",
+			cpu: 12.5,
+			rss: 20 * 1024 ** 2,
+			state: "S",
+		},
+		{
+			pid: 9,
+			name: "kworker/0:1",
+			cmdline: "",
+			cpu: 0,
+			rss: 0,
+			state: "S",
+		},
+	],
+	topRAM: [
+		{
+			pid: 7,
+			name: "postgres",
+			cmdline: "postgres -D /var/lib/postgresql",
+			cpu: 3,
+			rss: 512 * 1024 ** 2,
+			state: "S",
+		},
+		{
+			pid: 2,
+			name: "bellhop",
+			cmdline: ".cache/smoke/bellhop serve",
+			cpu: 12.5,
+			rss: 20 * 1024 ** 2,
+			state: "S",
+		},
+	],
+};
+
 const historyPrefix = "/api/metrics/history?range=";
 const shortDuration = /· 3 с/;
+const updatedAtPattern = /обновлено в \d{2}:\d{2}:\d{2}/;
 const minuteDuration = /· 1 мин 5 с/;
 
 function dashboardFetch(
-	options: { latest?: Response; history?: (range: string) => Response } = {},
+	options: {
+		latest?: Response;
+		history?: (range: string) => Response;
+		processes?: () => Response | Promise<Response>;
+	} = {},
 ): FetchHandler {
 	return (url) => {
 		if (url === "/api/session") {
@@ -151,6 +209,9 @@ function dashboardFetch(
 		if (url === "/api/scripts") {
 			return jsonResponse(scripts);
 		}
+		if (url === "/api/processes") {
+			return options.processes?.() ?? jsonResponse(processList);
+		}
 		return jsonResponse({ code: "not_found", message: "not found" }, 404);
 	};
 }
@@ -171,6 +232,12 @@ function chartPoints(unit: string): { at: string; value: number }[] {
 		return [];
 	}
 	return JSON.parse(node.dataset.points) as { at: string; value: number }[];
+}
+
+function processCalls(fetchMock: ReturnType<typeof stubFetch>): number {
+	return fetchMock.mock.calls.filter(
+		([input]) => requestUrl(input) === "/api/processes",
+	).length;
 }
 
 function historyCalls(fetchMock: ReturnType<typeof stubFetch>): string[] {
@@ -314,6 +381,108 @@ describe("dashboard", () => {
 				([input]) => requestUrl(input) === "/api/metrics/now",
 			),
 		).toHaveLength(2);
+	});
+
+	it("does not fetch processes on mount and loads them only on click", async () => {
+		const fetchMock = stubFetch(dashboardFetch());
+		await renderAt("/");
+		await screen.findByText("13%");
+
+		expect(processCalls(fetchMock)).toBe(0);
+		expect(screen.getByText("Нажмите „Обновить“")).toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
+
+		await waitFor(() => expect(processCalls(fetchMock)).toBe(1));
+		const panel = screen.getByRole("region", { name: "Процессы" });
+		expect(await within(panel).findByText("bellhop")).toBeInTheDocument();
+		expect(within(panel).getByText("12,5%")).toBeInTheDocument();
+		expect(
+			within(panel).getByText(formatBytes(20 * 1024 ** 2)),
+		).toBeInTheDocument();
+		expect(
+			within(panel).getByText(".cache/smoke/bellhop serve"),
+		).toBeInTheDocument();
+		expect(within(panel).getByText(updatedAtPattern)).toBeInTheDocument();
+		expect(within(panel).getByRole("tab", { name: "По CPU" })).toHaveAttribute(
+			"aria-selected",
+			"true",
+		);
+
+		fireEvent.click(within(panel).getByRole("tab", { name: "По памяти" }));
+
+		expect(within(panel).getByText("postgres")).toBeInTheDocument();
+		expect(
+			within(panel).getByText(formatBytes(512 * 1024 ** 2)),
+		).toBeInTheDocument();
+		expect(
+			within(panel).getByText("postgres -D /var/lib/postgresql"),
+		).toBeInTheDocument();
+		expect(
+			within(panel).getByRole("tab", { name: "По памяти" }),
+		).toHaveAttribute("aria-selected", "true");
+	});
+
+	it("shows the unavailable message with a retry on 503", async () => {
+		let attempts = 0;
+		const fetchMock = stubFetch(
+			dashboardFetch({
+				processes: () => {
+					attempts += 1;
+					if (attempts === 1) {
+						return jsonResponse(
+							{ code: "proc_unavailable", message: "process list unavailable" },
+							503,
+						);
+					}
+					return jsonResponse(processList);
+				},
+			}),
+		);
+		await renderAt("/");
+		await screen.findByText("13%");
+
+		fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
+
+		expect(
+			await screen.findByText("Список процессов недоступен"),
+		).toBeInTheDocument();
+		expect(processCalls(fetchMock)).toBe(1);
+
+		fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
+
+		expect(await screen.findByText("bellhop")).toBeInTheDocument();
+		expect(processCalls(fetchMock)).toBe(2);
+	});
+
+	it("does not stack process requests while one is in flight", async () => {
+		let release: (response: Response) => void = () => {};
+		const pending = new Promise<Response>((resolve) => {
+			release = resolve;
+		});
+		let calls = 0;
+		stubFetch(
+			dashboardFetch({
+				processes: () => {
+					calls += 1;
+					return calls === 1 ? pending : jsonResponse(processList);
+				},
+			}),
+		);
+		await renderAt("/");
+		await screen.findByText("13%");
+
+		const button = screen.getByRole("button", { name: "Обновить" });
+		fireEvent.click(button);
+		expect(screen.getByRole("button", { name: "Обновляю…" })).toBeDisabled();
+
+		fireEvent.click(button);
+		expect(calls).toBe(1);
+
+		release(jsonResponse(processList));
+		expect(await screen.findByText("bellhop")).toBeInTheDocument();
+		expect(calls).toBe(1);
+		expect(screen.getByRole("button", { name: "Обновить" })).not.toBeDisabled();
 	});
 
 	it("shows the waiting state until the first snapshot arrives", async () => {

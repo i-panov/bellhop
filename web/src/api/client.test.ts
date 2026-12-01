@@ -203,6 +203,17 @@ describe("humanizeError", () => {
 		);
 	});
 
+	it("maps the monitoring and process codes to Russian copy", () => {
+		expect(
+			humanizeError(new ApiError(422, "invalid_interval", "bad interval")),
+		).toBe("Недопустимый интервал обновления");
+		expect(
+			humanizeError(
+				new ApiError(503, "proc_unavailable", "process list unavailable"),
+			),
+		).toBe("Список процессов недоступен");
+	});
+
 	it("maps body_too_large to Russian copy", () => {
 		expect(
 			humanizeError(new ApiError(413, "body_too_large", "request too large")),

@@ -55,6 +55,8 @@ const knownErrors = new Map<string, string>([
 	["push_unavailable", "Уведомления отключены на сервере"],
 	["bad_credential", "Не удалось подтвердить passkey"],
 	["bad_subscription", "Не удалось сохранить подписку на уведомления"],
+	["invalid_interval", "Недопустимый интервал обновления"],
+	["proc_unavailable", "Список процессов недоступен"],
 ]);
 
 const genericErrorMessage = "Не удалось выполнить запрос";
@@ -171,6 +173,8 @@ export const api = {
 		}),
 	patch: <T>(path: string, body: unknown) =>
 		request<T>(path, { method: "PATCH", body: JSON.stringify(body) }),
+	put: <T>(path: string, body: unknown) =>
+		request<T>(path, { method: "PUT", body: JSON.stringify(body) }),
 	del: <T>(path: string, body?: unknown) =>
 		request<T>(path, {
 			method: "DELETE",
