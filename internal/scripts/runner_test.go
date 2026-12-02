@@ -299,6 +299,25 @@ func TestRunnerRunCanceled(t *testing.T) {
 	}
 }
 
+func TestRunnerCanceledBeforeStart(t *testing.T) {
+	t.Parallel()
+
+	exec := newFakeExecutor()
+	exec.startErr = context.Canceled
+	runner := scripts.NewRunner(exec, scripts.Config{LogDir: t.TempDir()})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	run, err := runner.Run(ctx, scripts.Script{ID: 5, TimeoutSec: 30}, nil)
+	if err == nil {
+		t.Fatal("Run() error = nil, want cancellation error")
+	}
+	if run.Status != scripts.StatusCanceled {
+		t.Fatalf("Run() status = %q, want %q", run.Status, scripts.StatusCanceled)
+	}
+}
+
 func TestRunnerRejectsConcurrentSameScript(t *testing.T) {
 	t.Parallel()
 

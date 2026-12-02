@@ -151,6 +151,15 @@ func (r *Runner) Run(ctx context.Context, script Script, onLine func(string)) (R
 
 	proc, err := r.exec.Start(runCtx, script)
 	if err != nil {
+		if runCtx.Err() != nil {
+			// Отмена пришла до старта процесса: это canceled, а не failed.
+			run.Status = runStatus(ctx, runCtx, err, nil)
+			run.ExitCode = -1
+			run.FinishedAt = time.Now().UTC()
+
+			return run, fmt.Errorf("start script %d: %w", script.ID, err)
+		}
+
 		return failedRun(&run), fmt.Errorf("start script %d: %w", script.ID, err)
 	}
 
