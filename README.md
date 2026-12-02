@@ -88,13 +88,16 @@ BELLHOP_SCRIPT_ROOTS=/home/ilya/scripts
 
 ```bash
 sudo systemctl enable --now bellhop
-sudo sh -c 'set -a; . /etc/bellhop/bellhop.env; set +a; exec bellhop pair'
+sudo bellhop pair
 ```
 
 `install.sh` не включает сервис специально: сначала нужно вписать домен.
-Пейринг запускается отдельной командой с тем же окружением, что у сервиса
-(поэтому `sh -c 'set -a; . /etc/bellhop/bellhop.env; ...'`): токен создаётся в
-той же базе `BELLHOP_DATA_DIR`, иначе сервис его не увидит.
+`pair` по умолчанию читает `/etc/bellhop/bellhop.env` — тот же файл, что и
+unit, поэтому токен создаётся в той же базе `BELLHOP_DATA_DIR`. Берётся первый
+найденный файл: `.env` рядом с бинарником (дев-сборка) имеет приоритет над
+`/etc`; путь можно задать явно через `--env-file PATH`. Неявные файлы с записью
+для группы/остальных или чужим владельцем игнорируются. Уже заданные переменные
+окружения имеют приоритет над файлом.
 
 Caddy:
 
@@ -125,8 +128,10 @@ sudo systemctl reload caddy
    `subsystems` каждая необязательная зависимость — `ok`, `unavailable` или
    `disabled` (не настроена).
 
-2. На сервере выполнить `bellhop pair` (см. команду выше). Команда печатает
-   ASCII-QR и ссылку вида `https://bellhop.example.com/pair#t=<токен>`.
+2. На сервере выполнить `bellhop pair`: конфиг подхватится из
+   `/etc/bellhop/bellhop.env` (путь можно переопределить `--env-file`).
+   Команда печатает ASCII-QR и ссылку вида
+   `https://bellhop.example.com/pair#t=<токен>`.
    Токен — 32 случайных байта (256 бит), живёт `BELLHOP_PAIR_TTL` (10 минут),
    срабатывает ровно один раз, в базе хранится только его SHA-256. Токен идёт
    во фрагменте URL, поэтому не уходит на сервер и не попадает в access-log
@@ -293,13 +298,15 @@ npm run size       # size-limit
 export BELLHOP_PUBLIC_URL=http://127.0.0.1:8080 \
        BELLHOP_DATA_DIR="$PWD/.cache/dev-data" \
        BELLHOP_SCRIPT_ROOTS="$PWD/.cache/dev-scripts"
-make run           # go run ./cmd/bellhop serve
+make run           # go run: временный бинарник, bin/.env не читается
 ```
 
 Пейринг в разработке: `./bin/bellhop pair` с теми же переменными печатает
-ссылку; её можно открыть в браузере (домен из `BELLHOP_PUBLIC_URL` должен
-резолвиться) или вынести токен из фрагмента и отправить вручную — не забывая
-про CSRF-контракт:
+ссылку. Чтобы подхватился `bin/.env`, сервер и `pair` запускайте одним и тем же
+бинарником после `make build` (`./bin/bellhop serve`); `go run` из `make run`
+исполняет временный файл и `.env` рядом с `bin/bellhop` не видит. Ссылку можно
+открыть в браузере (домен из `BELLHOP_PUBLIC_URL` должен резолвиться) или
+вынести токен из фрагмента и отправить вручную — не забывая про CSRF-контракт:
 
 ```bash
 curl -fsS -X POST http://127.0.0.1:8080/api/pair \

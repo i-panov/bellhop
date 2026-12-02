@@ -109,7 +109,7 @@ func TestRunServeRejectsInvalidConfig(t *testing.T) {
 	t.Setenv("BELLHOP_PUBLIC_URL", "http://insecure.test")
 	t.Setenv("BELLHOP_DATA_DIR", t.TempDir())
 
-	err := runServe(context.Background())
+	err := runServe(context.Background(), "")
 	if err == nil {
 		t.Fatal("runServe with an http public url = nil, want error")
 	}

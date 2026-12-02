@@ -57,7 +57,7 @@ sudo systemctl status bellhop --no-pager
 в логи прокси):
 
 ```bash
-sudo sh -c 'set -a; . /etc/bellhop/bellhop.env; set +a; exec bellhop pair'
+sudo bellhop pair
 ```
 
 ## Caddy

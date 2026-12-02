@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"bellhop/internal/version"
@@ -88,6 +91,40 @@ func TestPairLink(t *testing.T) {
 				t.Errorf("pairLink(%q, %q) = %q, want %q", tt.publicURL, tt.token, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunRejectsMissingEnvFile(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "missing.env")
+	err := run(context.Background(), []string{"pair", "--env-file", path}, io.Discard)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("run(pair --env-file missing) = %v, want fs.ErrNotExist", err)
+	}
+	if !strings.Contains(err.Error(), "pair: env file:") {
+		t.Errorf("run(pair --env-file missing) = %q, want env file context", err)
+	}
+}
+
+func TestRunRejectsEmptyEnvFileFlag(t *testing.T) {
+	t.Parallel()
+
+	err := run(context.Background(), []string{"serve", "--env-file="}, io.Discard)
+	if !errors.Is(err, errEnvFileEmpty) {
+		t.Fatalf("run(serve --env-file=) = %v, want errors.Is(_, errEnvFileEmpty)", err)
+	}
+}
+
+func TestRunHelp(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	if err := run(context.Background(), []string{"serve", "--help"}, &buf); err != nil {
+		t.Fatalf("run(serve --help) = %v, want nil", err)
+	}
+	if !strings.Contains(buf.String(), "--env-file") {
+		t.Fatalf("usage has no --env-file flag:\n%s", buf.String())
 	}
 }
 

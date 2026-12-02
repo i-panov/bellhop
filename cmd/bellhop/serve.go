@@ -321,12 +321,19 @@ func pruneRunsLoop(ctx context.Context, st *store.Store, logger *slog.Logger) {
 
 // runServe поднимает сервис по настройкам окружения и работает до отмены ctx
 // или сигнала SIGINT/SIGTERM, после чего мягко гасит HTTP, запуски и сэмплер.
-func runServe(ctx context.Context) error {
+func runServe(ctx context.Context, envFile string) error {
+	logger := slog.Default()
+	if envFile != "" {
+		logger.Info("using env file", "path", envFile)
+	}
+
 	cfg, err := config.Load()
 	if err != nil {
+		if envFile != "" {
+			return fmt.Errorf("config (env file %s): %w", envFile, err)
+		}
 		return fmt.Errorf("config: %w", err)
 	}
-	logger := slog.Default()
 	if cfg.LocalMode {
 		logger.Warn(localModeWarning(), "public_url", cfg.PublicURL)
 	}

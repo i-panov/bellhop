@@ -1,6 +1,7 @@
 package scripts
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -8,6 +9,8 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"github.com/hashicorp/go-envparse"
 
 	"bellhop/internal/errs"
 )
@@ -199,9 +202,9 @@ func (e ShellExecutor) homeValue() string {
 	return e.RunHome
 }
 
-// parseEnvFile читает переменные из файла формата KEY=VALUE: пустые строки и
-// комментарии пропускаются, остальные строки возвращаются по порядку. Пустой
-// путь означает отсутствие переменных.
+// parseEnvFile читает переменные из файла формата KEY=VALUE через go-envparse
+// (кавычки, комментарии; без подстановки переменных). Пустой путь означает
+// отсутствие переменных.
 func parseEnvFile(path string) ([]envEntry, error) {
 	if path == "" {
 		return nil, nil
@@ -212,42 +215,15 @@ func parseEnvFile(path string) ([]envEntry, error) {
 		return nil, fmt.Errorf("read env file %q: %w", path, err)
 	}
 
-	lines := strings.Split(string(data), "\n")
-	entries := make([]envEntry, 0, len(lines))
+	values, err := envparse.Parse(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("%w: env file %q: %w", errs.ErrInvalid, path, err)
+	}
 
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		key, value, found := strings.Cut(line, envLineSeparator)
-		key = strings.TrimSpace(key)
-		if !found || !validEnvKey(key) {
-			return nil, fmt.Errorf("%w: env file %q: line %q is not KEY=VALUE", errs.ErrInvalid, path, line)
-		}
-
-		entries = append(entries, envEntry{Key: key, Value: strings.TrimSpace(value)})
+	entries := make([]envEntry, 0, len(values))
+	for key, value := range values {
+		entries = append(entries, envEntry{Key: key, Value: value})
 	}
 
 	return entries, nil
-}
-
-// validEnvKey проверяет, что имя переменной состоит из латиницы, цифр и «_»
-// и не начинается с цифры.
-func validEnvKey(key string) bool {
-	if key == "" {
-		return false
-	}
-
-	for index, char := range key {
-		switch {
-		case char == '_', char >= 'A' && char <= 'Z', char >= 'a' && char <= 'z':
-		case char >= '0' && char <= '9' && index > 0:
-		default:
-			return false
-		}
-	}
-
-	return true
 }

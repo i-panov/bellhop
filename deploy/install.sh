@@ -223,7 +223,11 @@ next_steps() {
 	printf '  2. sudo systemctl enable --now bellhop\n'
 	printf '  3. sudo systemctl status bellhop --no-pager\n'
 	printf '  4. Пейринг — QR на экран, сканировать телефоном (токен одноразовый):\n'
-	printf '       sudo sh -c "set -a; . %s; set +a; exec %s pair"\n' "$ENV_DEST" "$BIN_DEST"
+	if [[ -n "$ROOT_PREFIX" ]]; then
+		printf '       %s pair --env-file %s\n' "$BIN_DEST" "$ENV_DEST"
+	else
+		printf '       sudo %s pair\n' "$BIN_DEST"
+	fi
 	printf '  5. Caddy: возьмите deploy/Caddyfile, замените домен и положите в /etc/caddy/Caddyfile;\n'
 	printf '     проверка и перезагрузка: sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy\n'
 	printf '  6. Порт панели (8080) наружу не публикуйте: снаружи только 443 (плюс 80 для ACME).\n'
