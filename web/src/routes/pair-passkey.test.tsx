@@ -66,9 +66,6 @@ async function renderPair() {
 }
 
 async function pairAndPrompt() {
-	fireEvent.click(
-		screen.getByRole("button", { name: "Подключить устройство" }),
-	);
 	expect(
 		await screen.findByRole("heading", {
 			name: "Добавить Face ID для входа без QR?",

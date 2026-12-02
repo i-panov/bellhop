@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="30%" cy="18%" r="95%">
+      <stop offset="0" stop-color="#17253f"/>
+      <stop offset="0.55" stop-color="#0e182b"/>
+      <stop offset="1" stop-color="#0b1220"/>
+    </radialGradient>
+    <linearGradient id="bell" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6ee7b7"/>
+      <stop offset="0.45" stop-color="#34d399"/>
+      <stop offset="1" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f766e"/>
+      <stop offset="1" stop-color="#0b4f4a"/>
+    </linearGradient>
+    <linearGradient id="button" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fde68a"/>
+      <stop offset="0.45" stop-color="#fbbf24"/>
+      <stop offset="1" stop-color="#f59e0b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#34d399" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <ellipse cx="256" cy="296" rx="176" ry="146" fill="url(#glow)"/>
+
+  <g transform="translate(256 272) scale(1.12) translate(-256 -272)">
+  <!-- тень под звонком -->
+  <ellipse cx="256" cy="414" rx="120" ry="13" fill="#000000" opacity="0.28"/>
+
+  <!-- ножка кнопки -->
+  <rect x="240" y="176" width="32" height="30" rx="16" fill="#b45309"/>
+
+  <!-- купол -->
+  <path d="M 146 352 C 146 262 192 198 256 198 C 320 198 366 262 366 352 Z" fill="url(#bell)"/>
+  <path d="M 188 330 C 194 268 218 228 250 212" fill="none" stroke="#ffffff" stroke-opacity="0.3" stroke-width="14" stroke-linecap="round"/>
+
+  <!-- кнопка -->
+  <ellipse cx="256" cy="194" rx="36" ry="13" fill="#92400e"/>
+  <circle cx="256" cy="168" r="31" fill="url(#button)"/>
+  <circle cx="256" cy="168" r="31" fill="none" stroke="#92400e" stroke-opacity="0.35" stroke-width="3"/>
+  <ellipse cx="246" cy="157" rx="10" ry="7" fill="#ffffff" fill-opacity="0.55"/>
+
+  <!-- основание -->
+  <rect x="118" y="340" width="276" height="56" rx="28" fill="url(#base)"/>
+  <rect x="134" y="350" width="244" height="10" rx="5" fill="#ffffff" fill-opacity="0.1"/>
+  <rect x="118" y="340" width="276" height="56" rx="28" fill="none" stroke="#0b1220" stroke-opacity="0.35" stroke-width="2"/>
+  </g>
+</svg>

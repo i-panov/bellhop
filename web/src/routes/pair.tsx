@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, humanizeError } from "../api/client";
 import { getSession, invalidateSession } from "../api/session";
@@ -39,6 +39,8 @@ function PairPage() {
 	const { redirect } = Route.useSearch();
 	const { registerPasskey } = usePasskey();
 	const submitting = useRef(false);
+	const pairStarted = useRef(false);
+	const [tokenPresent] = useState(() => readToken() !== undefined);
 	const [error, setError] = useState<string>();
 	const [busy, setBusy] = useState(false);
 	const [promptOpen, setPromptOpen] = useState(false);
@@ -53,11 +55,12 @@ function PairPage() {
 		});
 	}
 
-	async function pair() {
+	const pair = useCallback(async () => {
 		if (submitting.current) {
 			return;
 		}
 		submitting.current = true;
+		pairStarted.current = true;
 		try {
 			const token = readToken();
 			if (token === undefined) {
@@ -78,7 +81,27 @@ function PairPage() {
 			submitting.current = false;
 			setBusy(false);
 		}
-	}
+	}, []);
+
+	// Ссылка пейринга подключает сразу: токен одноразовый и живёт 10 минут,
+	// а лишний клик легко забыть. Без токена (например, после logout) ничего не
+	// запускаем и не показываем ошибку. Кнопка ниже нужна для повтора после
+	// ошибки. Таймер выводит setState из тела эффекта: React не любит
+	// синхронные обновления состояния на монтировании.
+	useEffect(() => {
+		if (!tokenPresent) {
+			return;
+		}
+		const timer = setTimeout(() => {
+			if (pairStarted.current) {
+				return;
+			}
+			void pair();
+		}, 0);
+		return () => {
+			clearTimeout(timer);
+		};
+	}, [pair, tokenPresent]);
 
 	async function addPasskey() {
 		if (passkeyBusy) {
@@ -146,7 +169,7 @@ function PairPage() {
 							</button>
 						</div>
 					</section>
-				) : (
+				) : tokenPresent ? (
 					<button
 						type="button"
 						onClick={() => {
@@ -157,6 +180,14 @@ function PairPage() {
 					>
 						{busy ? "Подключаю устройство…" : "Подключить устройство"}
 					</button>
+				) : (
+					<p className="text-sm text-slate-400">
+						Откройте ссылку из QR-кода, который показывает{" "}
+						<code className="rounded bg-slate-800 px-1 py-0.5 text-slate-200">
+							bellhop pair
+						</code>{" "}
+						на сервере.
+					</p>
 				)}
 				{error === undefined ? null : (
 					<p role="alert" className="text-sm text-rose-400">
