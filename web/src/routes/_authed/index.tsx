@@ -4,6 +4,7 @@ import type { Point, Run, Snapshot } from "../../api/types";
 import { MetricChart } from "../../components/MetricChart";
 import { ProcessesPanel } from "../../components/ProcessesPanel";
 import { RangeSwitch, rangeLabel } from "../../components/RangeSwitch";
+import { SensorsSection } from "../../components/SensorsSection";
 import { Tile, type TileTone } from "../../components/Tile";
 import { type MetricsRange, useMetrics } from "../../hooks/useMetrics";
 import { type RecentRunsState, useRecentRuns } from "../../hooks/useRecentRuns";
@@ -288,6 +289,8 @@ function DashboardPage() {
 					<ChartCard series={series} range={range} onRangeChange={setRange} />
 				</>
 			)}
+
+			<SensorsSection />
 
 			<ProcessesPanel />
 

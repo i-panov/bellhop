@@ -76,6 +76,11 @@ type Deps struct {
 	// Procs необязателен: без него /api/processes отвечает 503
 	// proc_unavailable, а остальная панель работает.
 	Procs ProcLister
+	// Sensors необязателен: без него /api/sensors отвечает 503
+	// sensors_unavailable (сбор датчиков выключен в конфиге).
+	Sensors *metrics.Sensors
+	// Series необязателен: без него история и список серий отвечают 503.
+	Series SensorSeries
 	// Settings — хранилище настроек панели (период опроса метрик); nil
 	// означает Deps.Store, потому что база уже реализует этот интерфейс.
 	Settings SettingsStore
@@ -172,9 +177,10 @@ type statusWriter struct {
 
 // New создаёт сервер с базовыми маршрутами. Deps.Broker, Deps.Metrics,
 // Deps.Rollups, Deps.Auth, Deps.Store, Deps.Registry и Deps.Runner обязательны;
-// Deps.Docker, Deps.Push и Deps.Procs необязательны: без них разделы Docker,
-// WebPush и список процессов отвечают 503, а остальная панель работает.
-// Deps.Settings по умолчанию — Deps.Store. Logger по умолчанию — slog.Default().
+// Deps.Docker, Deps.Push, Deps.Procs, Deps.Sensors и Deps.Series необязательны:
+// без них разделы Docker, WebPush, список процессов и датчики отвечают 503, а
+// остальная панель работает. Deps.Settings по умолчанию — Deps.Store.
+// Logger по умолчанию — slog.Default().
 func New(deps Deps) *Server { //nolint:gocritic // Deps передаётся значением по контракту API.
 	if deps.Broker == nil {
 		panic("httpapi: Deps.Broker is required")
@@ -246,6 +252,7 @@ func (srv *Server) routes() {
 	srv.registerScriptRoutes()
 	srv.registerDockerRoutes()
 	srv.registerPushRoutes()
+	srv.registerSensorRoutes()
 	// Catch-all API отдаёт JSON-конверт вместо text/plain от mux и SPA.
 	srv.mux.HandleFunc("/api/", srv.handleAPINotFound)
 	// Остальные пути — статика SPA; более специфичные шаблоны /api/... её

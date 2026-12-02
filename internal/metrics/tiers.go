@@ -32,6 +32,18 @@ const (
 	Res1h int64 = 3600
 )
 
+// Разрешения и сроки хранения истории серий датчиков.
+const (
+	// SeriesRes1m — минутные бакеты серий.
+	SeriesRes1m int64 = 60
+	// SeriesRes10m — десятиминутные бакеты серий.
+	SeriesRes10m int64 = 600
+	// SeriesRetention1m — срок хранения минутных агрегатов: неделя.
+	SeriesRetention1m = 7 * 24 * time.Hour
+	// SeriesRetention10m — срок хранения десятиминутных агрегатов: месяц.
+	SeriesRetention10m = 30 * 24 * time.Hour
+)
+
 // tierTable — единственная таблица разрешений истории: срок хранения каждого
 // разрешения покрывает самый длинный диапазон, который из него читается.
 var tierTable = []Tier{
@@ -72,4 +84,13 @@ func Tiers() []Tier {
 	}
 
 	return tiers
+}
+
+// SeriesTiers возвращает разрешения истории серий и сроки их хранения:
+// минутные агрегаты живут неделю, десятиминутные — месяц.
+func SeriesTiers() []TierRetention {
+	return []TierRetention{
+		{Res: SeriesRes1m, Retention: SeriesRetention1m},
+		{Res: SeriesRes10m, Retention: SeriesRetention10m},
+	}
 }

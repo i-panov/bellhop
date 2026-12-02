@@ -57,6 +57,9 @@ const knownErrors = new Map<string, string>([
 	["bad_subscription", "Не удалось сохранить подписку на уведомления"],
 	["invalid_interval", "Недопустимый интервал обновления"],
 	["proc_unavailable", "Список процессов недоступен"],
+	["sensors_unavailable", "Датчики недоступны"],
+	["bad_range", "Неизвестный диапазон истории"],
+	["unknown_series", "Неизвестный датчик"],
 ]);
 
 const genericErrorMessage = "Не удалось выполнить запрос";

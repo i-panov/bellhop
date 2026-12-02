@@ -17,6 +17,11 @@ type SampleStore interface {
 	InsertSamples(ctx context.Context, samples []Sample) (duplicates int64, err error)
 }
 
+// SeriesStore сохраняет закрытые бакеты серий датчиков в базу.
+type SeriesStore interface {
+	InsertSeries(ctx context.Context, samples []SeriesSample) (duplicates int64, err error)
+}
+
 // Sampler опрашивает хост раз в Interval и складывает замеры в Ring.
 type Sampler struct {
 	// Interval — начальный период опроса; действующий период задаёт
@@ -31,11 +36,20 @@ type Sampler struct {
 	Store SampleStore
 	// Rolluper сводит замеры в бакеты всех разрешений истории.
 	Rolluper *Rolluper
+	// Sensors собирает наблюдения датчиков на каждом тике опроса; nil
+	// отключает сбор серий.
+	Sensors *Sensors
+	// SeriesRolluper сводит наблюдения серий в бакеты 60 и 600 секунд.
+	SeriesRolluper *SeriesRolluper
+	// SeriesStore — приёмник истории серий; nil отключает персистентность.
+	SeriesStore SeriesStore
 
-	prev    CPUTimes
-	prevSet bool
-	batches chan []Sample
-	dropped atomic.Int64
+	prev          CPUTimes
+	prevSet       bool
+	batches       chan []Sample
+	seriesBatches chan []SeriesSample
+	dropped       atomic.Int64
+	seriesDropped atomic.Int64
 	// intervalNanos — действующий период в наносекундах: SetInterval меняет
 	// его из HTTP-обработчика, а читают цикл опроса и запись истории.
 	intervalNanos atomic.Int64
@@ -85,6 +99,7 @@ func NewSampler() *Sampler {
 func (smp *Sampler) Collect(ctx context.Context) Snapshot {
 	now := time.Now()
 	smp.flushRollups(ctx, now)
+	smp.collectSeries(ctx, now)
 	snap := Snapshot{At: now}
 	snap.CPU = smp.readCPU()
 	snap.Load1, snap.Load5, snap.Load15 = readLoadAvg()
@@ -113,10 +128,17 @@ func (smp *Sampler) Run(ctx context.Context) {
 	interval := smp.interval()
 	batches := make(chan []Sample, batchBuffer)
 	smp.batches = batches
+	seriesBatches := make(chan []SeriesSample, batchBuffer)
+	smp.seriesBatches = seriesBatches
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
 		smp.writeLoop(ctx, batches)
+	}()
+	seriesDone := make(chan struct{})
+	go func() {
+		defer close(seriesDone)
+		smp.writeSeriesLoop(ctx, seriesBatches)
 	}()
 
 	smp.Collect(ctx)
@@ -129,7 +151,9 @@ func (smp *Sampler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			smp.Stop(ctx)
 			close(batches)
+			close(seriesBatches)
 			<-writerDone
+			<-seriesDone
 
 			return
 		case <-wake:
@@ -147,16 +171,23 @@ func (smp *Sampler) Run(ctx context.Context) {
 // прямой вызов безопасен, в том числе в тестах без цикла опроса. Вызывать его
 // параллельно с Collect нельзя: Rolluper не потокобезопасен.
 func (smp *Sampler) Stop(ctx context.Context) {
-	if smp.Rolluper == nil {
-		return
+	if smp.Rolluper != nil {
+		smp.writeSamples(ctx, smp.Rolluper.FlushAll())
 	}
-	smp.writeSamples(ctx, smp.Rolluper.FlushAll())
+	if smp.SeriesRolluper != nil {
+		smp.writeSeries(ctx, smp.SeriesRolluper.FlushAll())
+	}
 }
 
 // DroppedBatches возвращает число пачек истории, потерянных из-за занятого
 // канала записи: сэмплер не блокируется на диске.
 func (smp *Sampler) DroppedBatches() int64 {
 	return smp.dropped.Load()
+}
+
+// DroppedSeriesBatches возвращает число потерянных пачек истории серий.
+func (smp *Sampler) DroppedSeriesBatches() int64 {
+	return smp.seriesDropped.Load()
 }
 
 // CurrentInterval возвращает действующий период опроса: его читает API
@@ -258,6 +289,78 @@ func (smp *Sampler) enqueueBatches(ctx context.Context, samples []Sample) {
 	case smp.batches <- samples:
 	default:
 		smp.dropped.Add(1)
+	}
+}
+
+// writeSeriesLoop сохраняет пачки серий, пока канал не закрыт. Отмена ctx не
+// обрывает уже начатую запись: у каждой пачки свой таймаут.
+func (smp *Sampler) writeSeriesLoop(ctx context.Context, batches <-chan []SeriesSample) {
+	for batch := range batches {
+		smp.writeSeries(ctx, batch)
+	}
+}
+
+// writeSeries сохраняет пачку серий с таймаутом Interval; ошибки и дубликаты
+// только логируются, чтобы сбой диска не останавливал опрос датчиков.
+func (smp *Sampler) writeSeries(ctx context.Context, samples []SeriesSample) {
+	if len(samples) == 0 || smp.SeriesStore == nil {
+		return
+	}
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), smp.interval())
+	defer cancel()
+	duplicates, err := smp.SeriesStore.InsertSeries(writeCtx, samples)
+	if err != nil {
+		slog.Default().Warn("store series samples", "error", err)
+
+		return
+	}
+	if duplicates > 0 {
+		slog.Default().Warn("series samples already stored", "rows", duplicates)
+	}
+}
+
+// collectSeries закрывает истёкшие бакеты серий, снимает текущие наблюдения
+// датчиков и складывает их в свёртку. Сбой сбора не мешает метрикам хоста.
+func (smp *Sampler) collectSeries(ctx context.Context, now time.Time) {
+	if smp.SeriesRolluper == nil {
+		return
+	}
+	if closed, ok := smp.SeriesRolluper.Flush(now); ok {
+		smp.enqueueSeries(ctx, closed)
+	}
+	if smp.Sensors == nil {
+		return
+	}
+	if samples := smp.SeriesRolluper.Add(now, smp.Sensors.Tick(now)); len(samples) > 0 {
+		smp.enqueueSeries(ctx, samples)
+	}
+}
+
+// enqueueSeries отдаёт пачку серий писателю; занятый канал роняет самую старую
+// пачку, вне Run пачка пишется синхронно — так работают прямые Collect в тестах.
+func (smp *Sampler) enqueueSeries(ctx context.Context, samples []SeriesSample) {
+	if len(samples) == 0 || smp.SeriesStore == nil {
+		return
+	}
+	if smp.seriesBatches == nil {
+		smp.writeSeries(ctx, samples)
+
+		return
+	}
+	select {
+	case smp.seriesBatches <- samples:
+		return
+	default:
+	}
+	select {
+	case <-smp.seriesBatches:
+		smp.seriesDropped.Add(1)
+	default:
+	}
+	select {
+	case smp.seriesBatches <- samples:
+	default:
+		smp.seriesDropped.Add(1)
 	}
 }
 

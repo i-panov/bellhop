@@ -116,6 +116,61 @@ export type ProcessList = {
 	topRAM: ProcessEntry[];
 };
 
+// SensorTemp — температура одного датчика. series — имя серии для истории;
+// label — короткая подпись из sysfs (например, «Package id 0»).
+export type SensorTemp = {
+	series: string;
+	label: string;
+	value: number;
+};
+
+// SensorNet — скорость интерфейса в байтах в секунду. loopback есть только у
+// петлевых интерфейсов: их интерфейс по умолчанию прячет.
+export type SensorNet = {
+	iface: string;
+	rxBps: number;
+	txBps: number;
+	loopback?: boolean;
+};
+
+// SensorDisk — занятое и общее место точки монтирования в байтах.
+export type SensorDisk = {
+	mount: string;
+	usedBytes: number;
+	totalBytes: number;
+};
+
+// SensorPing — результат проверки доступности: rttMs имеет смысл только при ok.
+export type SensorPing = {
+	target: string;
+	rttMs: number;
+	ok: boolean;
+};
+
+// SensorSmart — температура накопителя по данным SMART.
+export type SensorSmart = {
+	device: string;
+	tempC: number;
+};
+
+// SensorsSnapshot — снимок всех датчиков. Массивы всегда приходят (пустые, если
+// датчиков нет); pi отсутствует, если vcgencmd недоступен.
+export type SensorsSnapshot = {
+	at: string;
+	temperatures: SensorTemp[];
+	network: SensorNet[];
+	disks: SensorDisk[];
+	pings: SensorPing[];
+	smart: SensorSmart[];
+	pi?: { throttled: number };
+};
+
+// SensorPoint — точка истории одной серии датчика, зеркало seriesPoint бэкенда.
+export type SensorPoint = {
+	at: string;
+	value: number;
+};
+
 // Health — публичный статус панели. Секретов в ответе нет: версия и состояние
 // необязательных подсистем. subsystems может отсутствовать у старого сервера.
 export type Health = {

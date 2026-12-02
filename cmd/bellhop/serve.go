@@ -64,6 +64,7 @@ type app struct {
 	st      *store.Store
 	broker  *httpapi.Broker
 	sampler *metrics.Sampler
+	sensors *metrics.Sensors
 	auth    *auth.Manager
 	server  *httpapi.Server
 	// lock — эксклюзивная блокировка каталога данных: второй serve на том же
@@ -109,8 +110,23 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 	}
 	// Период опроса из базы важнее конфига: выбор из UI переживает перезапуск.
 	sampler.SetInterval(metricsInterval(ctx, st, cfg.MetricsInterval))
+	// Датчики и история серий необязательны: выключенный сбор оставляет
+	// маршруты /api/sensors за 503, а остальная панель работает.
+	var sensors *metrics.Sensors
+	if cfg.SensorsEnabled {
+		sensors = metrics.NewSensors()
+		sensors.PingTargets = cfg.PingTargets
+		sensors.SMARTEnabled = cfg.SMARTEnabled
+		sampler.Sensors = sensors
+		sampler.SeriesRolluper = metrics.NewSeriesRolluper()
+		sampler.SeriesStore = st
+	}
 
 	authMgr := auth.NewManager(st, cfg, newWebAuthn(cfg.PublicURL, slog.Default()))
+	var series httpapi.SensorSeries
+	if sensors != nil {
+		series = st
+	}
 	deps := httpapi.Deps{
 		Version:      version.Info(),
 		Logger:       slog.Default(),
@@ -125,6 +141,8 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 		Store:        st,
 		Settings:     st,
 		Procs:        procs.NewReader(""),
+		Sensors:      sensors,
+		Series:       series,
 		Registry:     scripts.NewRegistry(cfg.ScriptRoots),
 		Runner: scripts.NewRunner(
 			scripts.ShellExecutor{RunPath: cfg.RunPath, RunHome: cfg.RunHome},
@@ -159,6 +177,7 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 		st:      st,
 		broker:  broker,
 		sampler: sampler,
+		sensors: sensors,
 		auth:    authMgr,
 		server:  srv,
 		lock:    lock,
@@ -327,7 +346,11 @@ func runServe(ctx context.Context) error {
 		var group sync.WaitGroup
 		group.Go(func() { application.sampler.Run(runCtx) })
 		group.Go(func() { metrics.PruneLoop(runCtx, application.st, cfg.MetricsTiers(), logger) })
+		group.Go(func() { metrics.PruneSeriesLoop(runCtx, application.st, metrics.SeriesTiers(), logger) })
 		group.Go(func() { pruneRunsLoop(runCtx, application.st, logger) })
+		if application.sensors != nil {
+			group.Go(func() { application.sensors.RunPeriodic(runCtx) })
+		}
 		group.Wait()
 	}()
 

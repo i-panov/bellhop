@@ -24,7 +24,9 @@ type Sample struct {
 	UptimeSec float64
 }
 
-// Point — точка истории метрик в ответе API.
+// Point — точка истории метрик в ответе API. Value заполняется только для
+// истории серий датчиков: у метрик хоста поле остаётся нулевым и в JSON не
+// попадает.
 type Point struct {
 	At        time.Time `json:"at"`
 	CPU       float64   `json:"cpu"`
@@ -36,6 +38,7 @@ type Point struct {
 	DiskUsed  uint64    `json:"diskUsed"`
 	DiskTotal uint64    `json:"diskTotal"`
 	Load1     float64   `json:"load1"`
+	Value     float64   `json:"value,omitempty"`
 }
 
 // Point возвращает точку истории для API: у одиночного замера пик совпадает

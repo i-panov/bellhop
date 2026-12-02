@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -41,15 +42,26 @@ type Config struct {
 	MetricsRetention1m  time.Duration
 	MetricsRetention10m time.Duration
 	MetricsRetention1h  time.Duration
+	// SensorsEnabled включает сбор датчиков, сетевых скоростей и ping.
+	SensorsEnabled bool
+	// SMARTEnabled включает опрос smartctl (если он есть в PATH).
+	SMARTEnabled bool
+	// PingTargets — явные цели ping; пусто означает шлюз по умолчанию и
+	// 1.1.1.1.
+	PingTargets []string
 }
 
 const (
-	defaultListen      = "127.0.0.1:8080"
-	defaultDataDir     = "/var/lib/bellhop"
-	defaultScriptRoots = "/home/ilya/scripts"
-	defaultDockerHost  = "unix:///var/run/docker.sock"
-	defaultRunPath     = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-	defaultRunHome     = "/root"
+	// maxHostnameLen — предел длины DNS-имени.
+	maxHostnameLen = 253
+	// maxHostnameLabelLen — предел длины одного сегмента DNS-имени.
+	maxHostnameLabelLen = 63
+	defaultListen       = "127.0.0.1:8080"
+	defaultDataDir      = "/var/lib/bellhop"
+	defaultScriptRoots  = "/home/ilya/scripts"
+	defaultDockerHost   = "unix:///var/run/docker.sock"
+	defaultRunPath      = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	defaultRunHome      = "/root"
 
 	defaultMetricsInterval     = 5 * time.Second
 	defaultMetricsRetention10s = 6 * time.Hour
@@ -103,6 +115,13 @@ func Load() (Config, error) {
 	if cfg.MetricsRetention1h, err = envDuration("BELLHOP_METRICS_RETENTION_1H", defaultMetricsRetention1h); err != nil {
 		return Config{}, err
 	}
+	if cfg.SensorsEnabled, err = envBool("BELLHOP_SENSORS_ENABLED", true); err != nil {
+		return Config{}, err
+	}
+	if cfg.SMARTEnabled, err = envBool("BELLHOP_SMART_ENABLED", true); err != nil {
+		return Config{}, err
+	}
+	cfg.PingTargets = envList("BELLHOP_PING_TARGETS")
 
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -166,6 +185,9 @@ func (cfg *Config) validate() error {
 	if err := cfg.validateMetricRetention(); err != nil {
 		return err
 	}
+	if err := cfg.validatePingTargets(); err != nil {
+		return err
+	}
 	if err := requireAbs("BELLHOP_DATA_DIR", cfg.DataDir); err != nil {
 		return err
 	}
@@ -178,6 +200,26 @@ func (cfg *Config) validate() error {
 		}
 	}
 	return nil
+}
+
+// envList читает список через запятую: пустые элементы пропускаются, а
+// отсутствие переменной даёт nil.
+func envList(key string) []string {
+	raw, ok := os.LookupEnv(key)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	values := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		values = append(values, part)
+	}
+
+	return values
 }
 
 func env(key, fallback string) string {
@@ -238,6 +280,60 @@ func (cfg *Config) validateMetricRetention() error {
 	}
 
 	return nil
+}
+
+// validatePingTargets проверяет, что целей ping не больше предела и каждая
+// задана именем хоста или IP-адресом.
+func (cfg *Config) validatePingTargets() error {
+	if len(cfg.PingTargets) > metrics.MaxPingTargets {
+		return fmt.Errorf("%w: BELLHOP_PING_TARGETS has %d targets, at most %d are allowed",
+			errs.ErrInvalid, len(cfg.PingTargets), metrics.MaxPingTargets)
+	}
+	for _, target := range cfg.PingTargets {
+		if !validPingTarget(target) {
+			return fmt.Errorf("%w: BELLHOP_PING_TARGETS entry %q is not a hostname or IP address",
+				errs.ErrInvalid, target)
+		}
+	}
+
+	return nil
+}
+
+// validPingTarget допускает IP-адрес или DNS-имя из букв, цифр, дефисов и
+// точек; порт и путь здесь запрещены.
+func validPingTarget(target string) bool {
+	if net.ParseIP(target) != nil {
+		return true
+	}
+	if target == "" || len(target) > maxHostnameLen {
+		return false
+	}
+	for label := range strings.SplitSeq(target, ".") {
+		if !validHostnameLabel(label) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// validHostnameLabel проверяет один сегмент DNS-имени.
+func validHostnameLabel(label string) bool {
+	if label == "" || len(label) > maxHostnameLabelLen {
+		return false
+	}
+	if label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for _, symbol := range label {
+		isLetter := symbol >= 'a' && symbol <= 'z' || symbol >= 'A' && symbol <= 'Z'
+		isDigit := symbol >= '0' && symbol <= '9'
+		if !isLetter && !isDigit && symbol != '-' {
+			return false
+		}
+	}
+
+	return true
 }
 
 // isLoopbackHost сообщает, что хост публичного адреса указывает на эту же

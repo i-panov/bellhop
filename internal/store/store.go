@@ -116,6 +116,14 @@ var schemaStatements = []string{
 		uptime_sec REAL NOT NULL,
 		PRIMARY KEY (res, ts)
 	) WITHOUT ROWID`,
+	`CREATE TABLE IF NOT EXISTS series_samples (
+		series TEXT NOT NULL,
+		res INTEGER NOT NULL,
+		ts INTEGER NOT NULL,
+		avg REAL NOT NULL,
+		max REAL NOT NULL,
+		PRIMARY KEY (series, res, ts)
+	) WITHOUT ROWID`,
 }
 
 // Open открывает базу по абсолютному пути path и применяет миграции.
