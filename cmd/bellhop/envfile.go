@@ -92,7 +92,11 @@ func trustedEnvFile(info fs.FileInfo) bool {
 		return false
 	}
 
-	return stat.Uid == uint32(os.Geteuid())
+	euid := os.Geteuid()
+	if euid < 0 {
+		return false
+	}
+	return uint64(stat.Uid) == uint64(euid)
 }
 
 // envFileBesideExecutable возвращает путь .env рядом с бинарником или "",
