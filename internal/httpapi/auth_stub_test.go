@@ -37,7 +37,17 @@ func (stubAuth) ListDevices(context.Context) ([]store.Device, error) {
 	return []store.Device{}, nil
 }
 
+// RenameDevice ничего не делает.
+func (stubAuth) RenameDevice(context.Context, int64, string) error {
+	return nil
+}
+
 // RevokeDevice ничего не делает.
 func (stubAuth) RevokeDevice(context.Context, int64) error {
 	return nil
+}
+
+// RevokeOthers ничего не отзывает.
+func (stubAuth) RevokeOthers(context.Context, int64) (int64, error) {
+	return 0, nil
 }

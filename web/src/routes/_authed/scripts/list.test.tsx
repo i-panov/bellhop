@@ -1,8 +1,14 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { invalidateSession } from "../../../api/session";
-import type { Run, Script } from "../../../api/types";
+import type { ActiveRun, Run, Script } from "../../../api/types";
 import {
 	type FetchHandler,
 	jsonResponse,
@@ -28,6 +34,8 @@ const baseScript: Script = {
 	group: "Бэкапы",
 	enabled: true,
 };
+
+const runningLabelPattern = /Выполняется/;
 
 const runningRun: Run = {
 	id: 7,
@@ -158,6 +166,71 @@ describe("scripts list", () => {
 			"Скрипт уже выполняется",
 		);
 		expect(router.state.location.pathname).toBe("/scripts");
+	});
+
+	it("shows Выполняется for an active script and reverts when the run finishes", async () => {
+		let activeRuns: ActiveRun[] = [];
+		const handler = apiFetch([baseScript]);
+		stubFetch((url, init) => {
+			if (url === "/api/runs/active") {
+				return jsonResponse(activeRuns);
+			}
+			return handler(url, init);
+		});
+		await renderAt("/scripts");
+
+		await screen.findByRole("link", { name: "Бэкап" });
+		// На экране два потребителя useLive (страница и кнопка) — поток один.
+		expect(
+			FakeEventSource.instances.filter(
+				(source) => source.url === "/api/stream/events",
+			),
+		).toHaveLength(1);
+
+		activeRuns = [
+			{
+				scriptId: 1,
+				runId: 7,
+				scriptName: "Бэкап",
+				startedAt: "2026-12-01T10:00:00Z",
+			},
+		];
+		act(() =>
+			FakeEventSource.require("/api/stream/events").emit("run", {
+				action: "started",
+				runId: 7,
+				scriptId: 1,
+				scriptName: "Бэкап",
+			}),
+		);
+
+		const activeLink = await screen.findByRole("link", {
+			name: runningLabelPattern,
+		});
+		expect(activeLink).toHaveAttribute("href", "/runs/7");
+		expect(screen.getByRole("link", { name: "Открыть лог" })).toHaveAttribute(
+			"href",
+			"/runs/7",
+		);
+		expect(
+			screen.queryByRole("button", { name: "Запустить" }),
+		).not.toBeInTheDocument();
+
+		activeRuns = [];
+		act(() =>
+			FakeEventSource.require("/api/stream/events").emit("run", {
+				action: "finished",
+				runId: 7,
+				scriptId: 1,
+				scriptName: "Бэкап",
+				status: "success",
+				exitCode: 0,
+			}),
+		);
+
+		expect(
+			await screen.findByRole("button", { name: "Запустить" }),
+		).toBeInTheDocument();
 	});
 
 	it("opens the active run when 409 carries runId", async () => {

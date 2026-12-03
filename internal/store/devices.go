@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"bellhop/internal/errs"
@@ -211,6 +212,64 @@ func (st *Store) ListDevices(ctx context.Context) ([]Device, error) {
 	return list, nil
 }
 
+// RenameDevice переименовывает активное устройство. Имя обрезается по краям:
+// пробелы вокруг не входят в сохранённое значение. Неизвестный или уже
+// отозванный ID даёт errs.ErrNotFound.
+func (st *Store) RenameDevice(ctx context.Context, id int64, name string) error {
+	name = strings.TrimSpace(name)
+	if id <= 0 || name == "" {
+		return fmt.Errorf("rename device %d: %w", id, errs.ErrInvalid)
+	}
+	res, err := st.db.ExecContext(ctx,
+		`UPDATE devices SET name = ? WHERE id = ? AND revoked = 0`, name, id)
+	if err != nil {
+		return fmt.Errorf("rename device %d: %w", id, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rename device rows affected: %w", err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("device %d: %w", id, errs.ErrNotFound)
+	}
+
+	return nil
+}
+
+// RevokeOthers отзывает все активные устройства, кроме keepID, и удаляет их
+// сессии, passkey-креденшелы и push-подписки в одной транзакции. Возвращает
+// число только что отозванных устройств; повторный вызов даёт 0.
+func (st *Store) RevokeOthers(ctx context.Context, keepID int64) (int64, error) {
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin revoke others tx: %w", err)
+	}
+	// Откат уже зафиксированной транзакции возвращает sql.ErrTxDone и на
+	// данные не влияет.
+	defer func() {
+		//nolint:errcheck,gosec // откат завершённой транзакции возвращает sql.ErrTxDone и не влияет на данные
+		tx.Rollback()
+	}()
+
+	res, err := tx.ExecContext(ctx,
+		`UPDATE devices SET revoked = 1 WHERE revoked = 0 AND id <> ?`, keepID)
+	if err != nil {
+		return 0, fmt.Errorf("revoke other devices: %w", err)
+	}
+	revoked, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("revoke other devices rows affected: %w", err)
+	}
+	if err := deleteOtherDeviceChildren(ctx, tx, keepID); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit revoke other devices: %w", err)
+	}
+
+	return revoked, nil
+}
+
 // RevokeDevice отзывает устройство и удаляет всё выданное ему: сессии,
 // passkey-креденшелы и push-подписки. Повторный отзыв и неизвестный ID дают
 // errs.ErrNotFound.
@@ -259,6 +318,24 @@ func deleteDeviceChildren(ctx context.Context, tx *sql.Tx, id int64) error {
 	for _, statement := range statements {
 		if _, err := tx.ExecContext(ctx, statement, id); err != nil {
 			return fmt.Errorf("delete children of device %d: %w", id, err)
+		}
+	}
+
+	return nil
+}
+
+// deleteOtherDeviceChildren удаляет строки всех устройств, кроме keepID,
+// внутри tx. Отозванные устройства остаются в devices для истории, поэтому
+// каскад схемы сам по себе их дочерние строки не убирает.
+func deleteOtherDeviceChildren(ctx context.Context, tx *sql.Tx, keepID int64) error {
+	statements := [...]string{
+		`DELETE FROM sessions WHERE device_id <> ?`,
+		`DELETE FROM webauthn_credentials WHERE device_id <> ?`,
+		`DELETE FROM push_subscriptions WHERE device_id <> ?`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement, keepID); err != nil {
+			return fmt.Errorf("delete children of other devices: %w", err)
 		}
 	}
 

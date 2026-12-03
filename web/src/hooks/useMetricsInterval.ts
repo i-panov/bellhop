@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { humanizeError } from "../api/client";
 import { settingsApi } from "../api/settings";
+import { useLive } from "./useLiveEvents";
 
 export type MetricsIntervalScreen = {
 	loading: boolean;
@@ -14,7 +15,8 @@ export type MetricsIntervalScreen = {
 	retry: () => void;
 };
 
-// useMetricsInterval читает период опроса метрик один раз на монтирование.
+// useMetricsInterval читает период опроса метрик на монтирование и после
+// события settings_changed (настройку могли поменять на другом устройстве).
 // Выбор применяется оптимистично (контрол сразу показывает новое значение),
 // а при ошибке сохранения возвращается последнее подтверждённое сервером.
 export function useMetricsInterval(): MetricsIntervalScreen {
@@ -28,18 +30,22 @@ export function useMetricsInterval(): MetricsIntervalScreen {
 	const savedRef = useRef<number | null>(null);
 	const busyRef = useRef(false);
 	const mountedRef = useRef(true);
+	const { versions } = useLive();
 
 	const load = useCallback(async () => {
 		try {
 			const panel = await settingsApi.panel();
 			const seconds = panel.metricsIntervalSec;
-			if (!mountedRef.current) {
+			// Пока запрос летел, пользователь мог начать сохранение: его
+			// оптимистичный выбор важнее фонового ответа.
+			if (!mountedRef.current || busyRef.current) {
 				return;
 			}
 			if (typeof seconds !== "number" || !Number.isFinite(seconds)) {
 				setLoadError("Не удалось загрузить интервал");
 				return;
 			}
+			setLoadError(null);
 			savedRef.current = seconds;
 			setValue(seconds);
 		} catch (cause) {
@@ -63,6 +69,21 @@ export function useMetricsInterval(): MetricsIntervalScreen {
 			mountedRef.current = false;
 		};
 	}, [load]);
+
+	// Настройки изменились на другом устройстве: перечитываем период. Пока
+	// пользователь сам сохраняет значение, ответ не должен перебивать выбор.
+	useEffect(() => {
+		if (versions.settings === 0) {
+			return;
+		}
+		const task = async () => {
+			if (busyRef.current) {
+				return;
+			}
+			await load();
+		};
+		void task();
+	}, [versions.settings, load]);
 
 	function retry() {
 		setLoading(true);

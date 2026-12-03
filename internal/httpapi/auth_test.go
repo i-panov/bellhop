@@ -29,6 +29,10 @@ type stubAuth struct {
 	lastIP      string
 	loggedOut   string
 	revokedID   int64
+	renamedID   int64
+	renamedName string
+	keptID      int64
+	revokedRest int64
 }
 
 // SessionTTL возвращает заданный срок или час по умолчанию.
@@ -76,11 +80,26 @@ func (stub *stubAuth) ListDevices(context.Context) ([]store.Device, error) {
 	return stub.devices, nil
 }
 
+// RenameDevice запоминает ID и имя.
+func (stub *stubAuth) RenameDevice(_ context.Context, id int64, name string) error {
+	stub.renamedID = id
+	stub.renamedName = name
+
+	return nil
+}
+
 // RevokeDevice запоминает ID.
 func (stub *stubAuth) RevokeDevice(_ context.Context, id int64) error {
 	stub.revokedID = id
 
 	return nil
+}
+
+// RevokeOthers запоминает keepID и отдаёт заданное число.
+func (stub *stubAuth) RevokeOthers(_ context.Context, keepID int64) (int64, error) {
+	stub.keptID = keepID
+
+	return stub.revokedRest, nil
 }
 
 // newAuthServer собирает сервер с заданным слоем доступа.

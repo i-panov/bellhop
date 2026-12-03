@@ -1,10 +1,11 @@
-import { useNavigate } from "@tanstack/react-router";
-import { Play } from "lucide-react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { Loader2, Play } from "lucide-react";
 import { useState } from "react";
 
 import { ApiError, humanizeError } from "../api/client";
 import { scriptsApi } from "../api/scripts";
 import type { Script } from "../api/types";
+import { useLive } from "../hooks/useLiveEvents";
 import { useOnline } from "../hooks/useOnline";
 import { usePasskey } from "../hooks/usePasskey";
 import {
@@ -26,9 +27,14 @@ export function ScriptRunButton({ script }: ScriptRunButtonProps) {
 	const navigate = useNavigate();
 	const online = useOnline();
 	const { withStepUp } = usePasskey();
+	const { active } = useLive();
 	const [confirming, setConfirming] = useState(false);
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+
+	// Активный запуск приходит из общего потока: после события run список
+	// перечитывается, поэтому кнопка сама возвращается в исходное состояние.
+	const activeRun = active.find((run) => run.scriptId === script.id);
 
 	async function execute() {
 		setPending(true);
@@ -76,6 +82,28 @@ export function ScriptRunButton({ script }: ScriptRunButtonProps) {
 			return;
 		}
 		void execute();
+	}
+
+	if (activeRun !== undefined) {
+		return (
+			<div className="flex flex-col items-stretch gap-1">
+				<Link
+					to="/runs/$runId"
+					params={{ runId: String(activeRun.runId) }}
+					className="flex items-center justify-center gap-1 rounded-lg border border-emerald-700 bg-emerald-500/10 px-3 py-2 text-sm font-medium text-emerald-300 hover:border-emerald-500"
+				>
+					<Loader2 size={14} aria-hidden className="animate-spin" />
+					Выполняется…
+				</Link>
+				<Link
+					to="/runs/$runId"
+					params={{ runId: String(activeRun.runId) }}
+					className="text-center text-xs text-emerald-400 underline-offset-2 hover:text-emerald-300 hover:underline"
+				>
+					Открыть лог
+				</Link>
+			</div>
+		);
 	}
 
 	return (

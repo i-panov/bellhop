@@ -8,6 +8,10 @@ export const settingsApi = {
 	logout: () => api.del<void>("/api/session"),
 	devices: () => api.get<Device[]>("/api/devices"),
 	revokeDevice: (id: number) => api.del<void>(`/api/devices/${id}`),
+	renameDevice: (id: number, name: string) =>
+		api.patch<void>(`/api/devices/${id}`, { name }),
+	revokeOthers: () =>
+		api.post<{ revoked: number }>("/api/devices/revoke-others"),
 	health: () => api.get<Health>("/api/health"),
 	panel: () => api.get<PanelSettings>("/api/settings"),
 	setMetricsInterval: (intervalSec: number) =>

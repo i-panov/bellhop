@@ -6,6 +6,7 @@ import type { Run } from "../../../api/types";
 import {
 	jsonResponse,
 	renderAt,
+	requestUrl,
 	stubFetch,
 	textResponse,
 } from "../../../test/apiHarness";
@@ -67,10 +68,20 @@ describe("run page", () => {
 			await screen.findByRole("button", { name: "Стоп" }),
 		).toBeInTheDocument();
 		expect(screen.getByText("Pixel · 127.0.0.1")).toBeInTheDocument();
-		await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+		await waitFor(() =>
+			expect(FakeEventSource.require("/api/stream/runs/7")).toBeDefined(),
+		);
 
-		act(() => FakeEventSource.first().emit("line", { line: "one" }));
-		act(() => FakeEventSource.first().emit("line", { line: "two" }));
+		act(() =>
+			FakeEventSource.require("/api/stream/runs/7").emit("line", {
+				line: "one",
+			}),
+		);
+		act(() =>
+			FakeEventSource.require("/api/stream/runs/7").emit("line", {
+				line: "two",
+			}),
+		);
 
 		const log = screen.getByTestId("run-log");
 		expect(log).toHaveTextContent("one");
@@ -78,13 +89,57 @@ describe("run page", () => {
 
 		currentRun = finishedRun;
 		act(() =>
-			FakeEventSource.first().emit("done", { status: "success", exitCode: 0 }),
+			FakeEventSource.require("/api/stream/runs/7").emit("done", {
+				status: "success",
+				exitCode: 0,
+			}),
 		);
 
 		expect(await screen.findByText("Успешно")).toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Стоп" })).toBeNull();
 		expect(screen.getByText(exitCodePattern)).toBeInTheDocument();
 		expect(fetchMock).toHaveBeenCalled();
+	});
+
+	it("refetches meta when a run event for this id arrives without its own stream", async () => {
+		currentRun = finishedRun;
+		const fetchMock = stubFetch((url, init) => {
+			if (url === "/api/session") {
+				return jsonResponse({ deviceName: "Pixel" });
+			}
+			if (url === "/api/runs/7" && init?.method !== "POST") {
+				return jsonResponse(currentRun);
+			}
+			if (url === "/api/runs/7/log") {
+				return textResponse("alpha\n");
+			}
+			if (url === "/api/runs/active") {
+				return jsonResponse([]);
+			}
+			return jsonResponse({ code: "not_found", message: "not found" }, 404);
+		});
+		await renderAt("/runs/7");
+
+		await screen.findByText("Успешно");
+		const metaCalls = () =>
+			fetchMock.mock.calls.filter(
+				([input, init]) =>
+					requestUrl(input) === "/api/runs/7" && init?.method !== "POST",
+			).length;
+		const before = metaCalls();
+
+		act(() =>
+			FakeEventSource.require("/api/stream/events").emit("run", {
+				action: "finished",
+				runId: 7,
+				scriptId: 3,
+				scriptName: "Бэкап",
+				status: "success",
+				exitCode: 0,
+			}),
+		);
+
+		await waitFor(() => expect(metaCalls()).toBe(before + 1));
 	});
 
 	it("cancels a running script", async () => {

@@ -9,6 +9,7 @@ import {
 import { ApiError, humanizeError } from "../api/client";
 import { getSession } from "../api/session";
 import { Shell } from "../components/Shell";
+import { LiveProvider } from "../hooks/useLiveEvents";
 
 export const Route = createFileRoute("/_authed")({
 	beforeLoad: async ({ location }) => {
@@ -29,9 +30,11 @@ export const Route = createFileRoute("/_authed")({
 		}
 	},
 	component: () => (
-		<Shell>
-			<Outlet />
-		</Shell>
+		<LiveProvider>
+			<Shell>
+				<Outlet />
+			</Shell>
+		</LiveProvider>
 	),
 	errorComponent: AuthedError,
 });

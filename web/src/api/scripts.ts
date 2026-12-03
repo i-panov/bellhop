@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { Run, Script } from "./types";
+import type { ActiveRun, Run, Script } from "./types";
 
 /**
  * ScriptInput — записываемая часть Script. Сервер сам выдаёт id и createdAt,
@@ -39,6 +39,8 @@ export const scriptsApi = {
 		recent: () => api.get<Run[]>("/api/runs?limit=5"),
 	},
 	runById: (runId: number) => api.get<Run>(`/api/runs/${runId}`),
+	// Снимок активных запусков: в простое бэкенд отдаёт пустой массив.
+	activeRuns: () => api.get<ActiveRun[]>("/api/runs/active"),
 	// Хвост журнала: бэкенд отдаёт text/plain, а не JSON-конверт.
 	log: (runId: number) =>
 		api.get<string>(`/api/runs/${runId}/log`, {

@@ -56,6 +56,7 @@ const knownErrors = new Map<string, string>([
 	["bad_credential", "Не удалось подтвердить passkey"],
 	["bad_subscription", "Не удалось сохранить подписку на уведомления"],
 	["invalid_interval", "Недопустимый интервал обновления"],
+	["invalid_device_name", "Недопустимое имя устройства"],
 	["proc_unavailable", "Список процессов недоступен"],
 	["sensors_unavailable", "Датчики недоступны"],
 	["bad_range", "Неизвестный диапазон истории"],

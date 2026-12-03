@@ -8,6 +8,7 @@ import { scriptsApi } from "../../../api/scripts";
 import type { Script } from "../../../api/types";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { ScriptRunButton } from "../../../components/ScriptRunButton";
+import { useLive } from "../../../hooks/useLiveEvents";
 import { useOnline } from "../../../hooks/useOnline";
 
 export const Route = createFileRoute("/_authed/scripts/")({
@@ -113,22 +114,32 @@ function ScriptsPage() {
 	const [deleting, setDeleting] = useState<Script | null>(null);
 	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const mountedRef = useRef(true);
+	const loadGenerationRef = useRef(0);
+	const { versions } = useLive();
 
 	const load = useCallback(async () => {
+		const generation = loadGenerationRef.current;
 		try {
 			const items = await scriptsApi.list();
-			if (mountedRef.current) {
+			if (mountedRef.current && generation === loadGenerationRef.current) {
 				setState({ kind: "ready", items });
 			}
 		} catch (cause) {
-			if (mountedRef.current) {
+			if (mountedRef.current && generation === loadGenerationRef.current) {
 				setState({ kind: "error", message: humanizeError(cause) });
 			}
 		}
 	}, []);
 
+	// Список перечитывается и при монтировании, и на каждое изменение
+	// реестра скриптов: эффект зависит только от счётчика версии и стабильной
+	// загрузки, поэтому ответ сервера не запускает следующий запрос.
 	useEffect(() => {
+		// Счётчик — единственный повод перезапуска: смена данных не должна
+		// становиться зависимостью эффекта.
+		void versions.scripts;
 		mountedRef.current = true;
+		loadGenerationRef.current += 1;
 		const task = async () => {
 			await load();
 		};
@@ -136,7 +147,7 @@ function ScriptsPage() {
 		return () => {
 			mountedRef.current = false;
 		};
-	}, [load]);
+	}, [load, versions.scripts]);
 
 	function retry() {
 		setState({ kind: "loading" });

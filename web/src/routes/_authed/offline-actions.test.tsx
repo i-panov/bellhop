@@ -92,6 +92,9 @@ function apiHandler(): FetchHandler {
 		if (url === "/api/scripts") {
 			return jsonResponse([script]);
 		}
+		if (url === "/api/runs/active") {
+			return jsonResponse([]);
+		}
 		if (url.startsWith("/api/runs?script_id=")) {
 			return jsonResponse([]);
 		}
@@ -224,15 +227,23 @@ describe("offline action blocking", () => {
 		);
 		const revoke = screen.getByRole("button", { name: "Отозвать" });
 		const logout = screen.getByRole("button", { name: "Выйти" });
+		const rename = screen.getByRole("button", { name: "Переименовать" });
+		const revokeOthers = screen.getByRole("button", {
+			name: "Отозвать остальные",
+		});
 		expect(addPasskey).toBeDisabled();
 		expect(addPasskey).toHaveAttribute("title", "Нет сети");
 		expect(revoke).toBeDisabled();
 		expect(logout).toBeDisabled();
+		expect(rename).toBeDisabled();
+		expect(revokeOthers).toBeDisabled();
 
 		act(() => setOnline(true));
 
 		await waitFor(() => expect(addPasskey).toBeEnabled());
 		expect(revoke).toBeEnabled();
 		expect(logout).toBeEnabled();
+		expect(rename).toBeEnabled();
+		expect(revokeOthers).toBeEnabled();
 	});
 });

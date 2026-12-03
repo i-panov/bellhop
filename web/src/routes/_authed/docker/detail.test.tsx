@@ -60,6 +60,10 @@ function logsUrl(): string {
 	return `/api/docker/containers/${containerId}/logs?tail=200`;
 }
 
+function logsStreamUrl(): string {
+	return `/api/stream/docker/${containerId}/logs`;
+}
+
 describe("docker container page", () => {
 	it("renders the initial tail and appends SSE lines", async () => {
 		stubFetch((url) => {
@@ -85,8 +89,14 @@ describe("docker container page", () => {
 		await waitFor(() => expect(log).toHaveTextContent("boot"));
 		expect(log).toHaveTextContent("ready");
 
-		await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
-		act(() => FakeEventSource.first().emit("line", { line: "live-one" }));
+		await waitFor(() =>
+			expect(FakeEventSource.require(logsStreamUrl())).toBeDefined(),
+		);
+		act(() =>
+			FakeEventSource.require(logsStreamUrl()).emit("line", {
+				line: "live-one",
+			}),
+		);
 
 		expect(log).toHaveTextContent("live-one");
 	});
@@ -106,7 +116,9 @@ describe("docker container page", () => {
 		});
 		await renderAt(`/docker/${containerId}`);
 
-		await waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+		await waitFor(() =>
+			expect(FakeEventSource.require(logsStreamUrl())).toBeDefined(),
+		);
 		await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
 
 		const follow = screen.getByRole("button", { name: "Следовать" });
@@ -115,7 +127,11 @@ describe("docker container page", () => {
 		expect(follow).toHaveAttribute("aria-pressed", "false");
 
 		scrollIntoView.mockClear();
-		act(() => FakeEventSource.first().emit("line", { line: "after-off" }));
+		act(() =>
+			FakeEventSource.require(logsStreamUrl()).emit("line", {
+				line: "after-off",
+			}),
+		);
 
 		// Строка дописана, но экран за ней не прокручивается.
 		expect(screen.getByTestId("container-log")).toHaveTextContent("after-off");

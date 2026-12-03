@@ -6,6 +6,10 @@ import { getSession, invalidateSession } from "../api/session";
 import { settingsApi } from "../api/settings";
 import type { Device, Health, Session } from "../api/types";
 import type { SecurityNotice } from "../components/settings/SettingsSections";
+import {
+	type DeviceManagement,
+	useDeviceManagement,
+} from "./useDeviceManagement";
 import { usePasskey } from "./usePasskey";
 import { PushError, type PushState, usePush } from "./usePush";
 
@@ -34,6 +38,7 @@ export type SettingsScreen = {
 	revokingId: number | null;
 	devicesError: string | null;
 	revoke: (device: Device) => void;
+	deviceManagement: DeviceManagement;
 	push: PushState;
 	pushBusy: boolean;
 	pushError: string | null;
@@ -53,18 +58,34 @@ export function useSettingsScreen(): SettingsScreen {
 		null,
 	);
 	const [passkeyBusy, setPasskeyBusy] = useState(false);
-	const [revokingId, setRevokingId] = useState<number | null>(null);
 	const [devicesError, setDevicesError] = useState<string | null>(null);
 	const [pushBusy, setPushBusy] = useState(false);
 	const [pushError, setPushError] = useState<string | null>(null);
 
 	const logoutRef = useRef(false);
 	const passkeyRef = useRef(false);
-	const revokeRef = useRef(false);
 	const pushRef = useRef(false);
 
-	const { registerPasskey, withStepUp } = usePasskey();
+	const { registerPasskey } = usePasskey();
 	const push = usePush();
+
+	const refreshDevices = useCallback(async () => {
+		const devices = await settingsApi.devices();
+		setState((previous) =>
+			previous.kind === "ready"
+				? {
+						...previous,
+						devices: Array.isArray(devices) ? devices : [],
+					}
+				: previous,
+		);
+	}, []);
+
+	const deviceManagement = useDeviceManagement({
+		refreshDevices,
+		setDevicesError,
+		setSecurityNotice,
+	});
 
 	const loadData = useCallback(async (): Promise<SettingsLoadState> => {
 		try {
@@ -101,18 +122,6 @@ export function useSettingsScreen(): SettingsScreen {
 	function retry() {
 		setState({ kind: "loading" });
 		void loadData().then((next) => setState(next));
-	}
-
-	async function refreshDevices() {
-		const devices = await settingsApi.devices();
-		setState((previous) =>
-			previous.kind === "ready"
-				? {
-						...previous,
-						devices: Array.isArray(devices) ? devices : [],
-					}
-				: previous,
-		);
 	}
 
 	async function logout() {
@@ -168,39 +177,6 @@ export function useSettingsScreen(): SettingsScreen {
 		}
 	}
 
-	async function revoke(device: Device) {
-		if (revokeRef.current) {
-			return;
-		}
-		revokeRef.current = true;
-		setRevokingId(device.id);
-		setDevicesError(null);
-		try {
-			// self приходит с бэкенда: своё устройство отзывается без
-			// подтверждения, чужое — через прозрачный step-up.
-			if (device.self) {
-				await settingsApi.revokeDevice(device.id);
-			} else {
-				await withStepUp(() => settingsApi.revokeDevice(device.id));
-			}
-			await refreshDevices();
-		} catch (cause) {
-			if (cause instanceof ApiError && cause.code === "no_passkey") {
-				setSecurityNotice({ kind: "no_passkey" });
-			} else if (
-				cause instanceof ApiError &&
-				cause.code === "passkey_unavailable"
-			) {
-				setSecurityNotice({ kind: "unavailable" });
-			} else {
-				setDevicesError(humanizeError(cause));
-			}
-		} finally {
-			revokeRef.current = false;
-			setRevokingId(null);
-		}
-	}
-
 	async function togglePush(enable: boolean) {
 		if (pushRef.current) {
 			return;
@@ -240,11 +216,10 @@ export function useSettingsScreen(): SettingsScreen {
 		addPasskey: () => {
 			void addPasskey();
 		},
-		revokingId,
+		revokingId: deviceManagement.revokingId,
 		devicesError,
-		revoke: (device) => {
-			void revoke(device);
-		},
+		revoke: deviceManagement.revoke,
+		deviceManagement,
 		push,
 		pushBusy,
 		pushError,

@@ -72,6 +72,7 @@ func (srv *Server) handleSetMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	srv.deps.Metrics.SetInterval(metrics.IntervalFromSeconds(*body.IntervalSec))
+	srv.publishSettingsChanged(*body.IntervalSec)
 	w.WriteHeader(http.StatusNoContent)
 }
 

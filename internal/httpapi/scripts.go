@@ -48,12 +48,20 @@ const (
 	opportunisticPruneEvery = 10
 )
 
+// activeRunEntry — запись активного запуска: ID запуска, имя скрипта и момент
+// старта. Хранятся в реестре, чтобы снимок /api/runs/active не ходил в базу.
+type activeRunEntry struct {
+	runID      int64
+	scriptName string
+	startedAt  time.Time
+}
+
 // runRegistry — активные запуски: скрипт → запуск, отмена и канал завершения.
 // Мьютекс закрывает проверку занятости и регистрацию: два запроса к одному
 // скрипту не могут одновременно пройти проверку и стартовать процесс.
 type runRegistry struct {
 	mu      sync.Mutex
-	active  map[int64]int64
+	active  map[int64]activeRunEntry
 	cancels map[int64]context.CancelFunc
 	done    map[int64]chan struct{}
 }
@@ -101,7 +109,7 @@ type runConflictBody struct {
 // newRunRegistry создаёт пустой реестр активных запусков.
 func newRunRegistry() *runRegistry {
 	return &runRegistry{
-		active:  make(map[int64]int64),
+		active:  make(map[int64]activeRunEntry),
 		cancels: make(map[int64]context.CancelFunc),
 		done:    make(map[int64]chan struct{}),
 	}
@@ -112,7 +120,7 @@ func (reg *runRegistry) finish(scriptID, runID int64) {
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 
-	if activeID, found := reg.active[scriptID]; found && activeID == runID {
+	if entry, found := reg.active[scriptID]; found && entry.runID == runID {
 		delete(reg.active, scriptID)
 	}
 	delete(reg.cancels, runID)
@@ -137,9 +145,9 @@ func (reg *runRegistry) activeRun(scriptID int64) (int64, bool) {
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 
-	runID, found := reg.active[scriptID]
+	entry, found := reg.active[scriptID]
 
-	return runID, found
+	return entry.runID, found
 }
 
 // snapshot копирует отмены и каналы завершения под мьютексом, чтобы ожидание
@@ -235,6 +243,7 @@ func (srv *Server) handleScriptCreate(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	srv.publishScriptChanged(created.ID, scriptActionCreated)
 	srv.writeJSON(w, http.StatusCreated, created)
 }
 
@@ -281,6 +290,7 @@ func (srv *Server) handleScriptPatch(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	srv.publishScriptChanged(normalized.ID, scriptActionUpdated)
 	srv.writeJSON(w, http.StatusOK, normalized)
 }
 
@@ -309,6 +319,7 @@ func (srv *Server) handleScriptDelete(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	srv.publishScriptChanged(id, scriptActionDeleted)
 	if err := scripts.RemoveLogFiles(logs); err != nil {
 		srv.deps.Logger.Warn("remove run logs", "script_id", id, "error", err)
 	}
@@ -353,7 +364,7 @@ func (srv *Server) startRun(w http.ResponseWriter, r *http.Request, script scrip
 	srv.runs.mu.Lock()
 	if activeID, found := srv.runs.active[script.ID]; found {
 		srv.runs.mu.Unlock()
-		srv.writeJSON(w, http.StatusConflict, runConflictBody{Code: "already_running", RunID: activeID})
+		srv.writeJSON(w, http.StatusConflict, runConflictBody{Code: "already_running", RunID: activeID.runID})
 
 		return
 	}
@@ -371,11 +382,19 @@ func (srv *Server) startRun(w http.ResponseWriter, r *http.Request, script scrip
 		return
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
-	srv.runs.active[script.ID] = runID
+	srv.runs.active[script.ID] = activeRunEntry{
+		runID:      runID,
+		scriptName: script.Name,
+		startedAt:  time.Now().UTC(),
+	}
 	srv.runs.cancels[runID] = cancel
 	srv.runs.done[runID] = make(chan struct{})
 	srv.runs.mu.Unlock()
 
+	// Событие started публикуется до старта горутины: подписчик другого
+	// устройства гарантированно увидит started раньше finished, даже если
+	// исполнитель падает сразу.
+	srv.publishRunStarted(script.ID, script.Name, runID)
 	go srv.executeRun(runCtx, cancel, runID, script)
 	srv.writeJSON(w, http.StatusAccepted, runStartedBody{RunID: runID})
 }
@@ -396,6 +415,9 @@ func (srv *Server) executeRun(ctx context.Context, cancel context.CancelFunc, ru
 		sequence++
 		return strconv.Itoa(sequence)
 	}
+	// finishedSent защищает от повторного finished, если паника случилась уже
+	// после публикации итога (например, в push-уведомлении).
+	finishedSent := false
 	// Паника исполнителя не должна оставлять запись в running и подписчиков
 	// без done: закрываем запуск и публикуем итог.
 	defer func() {
@@ -416,6 +438,9 @@ func (srv *Server) executeRun(ctx context.Context, cancel context.CancelFunc, ru
 		srv.finishRun(ctx, runID, &failed)
 		srv.pruneRunsAfterFinish(ctx)
 		srv.publishDone(topic, nextID(), failed.Status, failed.ExitCode)
+		if !finishedSent {
+			srv.publishRunFinished(script.ID, script.Name, runID, failed.Status, failed.ExitCode)
+		}
 	}()
 
 	run, err := srv.deps.Runner.Run(ctx, script, func(line string) {
@@ -428,6 +453,8 @@ func (srv *Server) executeRun(ctx context.Context, cancel context.CancelFunc, ru
 	srv.finishRun(ctx, runID, &run)
 	srv.pruneRunsAfterFinish(ctx)
 	srv.publishDone(topic, nextID(), run.Status, run.ExitCode)
+	srv.publishRunFinished(script.ID, script.Name, runID, run.Status, run.ExitCode)
+	finishedSent = true
 	srv.notifyRunFinished(&script, &run)
 }
 

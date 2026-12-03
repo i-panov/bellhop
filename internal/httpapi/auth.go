@@ -30,8 +30,12 @@ type Authenticator interface {
 	Logout(ctx context.Context, token string) error
 	// ListDevices возвращает подключённые устройства.
 	ListDevices(ctx context.Context) ([]store.Device, error)
+	// RenameDevice переименовывает устройство.
+	RenameDevice(ctx context.Context, id int64, name string) error
 	// RevokeDevice отзывает устройство.
 	RevokeDevice(ctx context.Context, id int64) error
+	// RevokeOthers отзывает все устройства, кроме keepID.
+	RevokeOthers(ctx context.Context, keepID int64) (int64, error)
 }
 
 // ctxKey — приватный тип ключа контекста HTTP-слоя.
@@ -74,6 +78,16 @@ type deviceBody struct {
 	Self     bool      `json:"self"`
 }
 
+// renameDeviceRequest — тело PATCH /api/devices/{id}.
+type renameDeviceRequest struct {
+	Name string `json:"name"`
+}
+
+// revokeOthersBody — ответ POST /api/devices/revoke-others.
+type revokeOthersBody struct {
+	Revoked int64 `json:"revoked"`
+}
+
 // ctxKeySession — ключ сессии в контексте запроса.
 const ctxKeySession ctxKey = iota
 
@@ -89,6 +103,9 @@ const (
 	attemptLimiterMaxEntries = 1024
 	// maxPairBody — предел тела POST /api/pair в байтах.
 	maxPairBody = 4 << 10
+	// maxDeviceNameBody — предел тела PATCH /api/devices/{id} в байтах:
+	// имя устройства укладывается в десятки байт, остальное — мусор.
+	maxDeviceNameBody = 4 << 10
 )
 
 // *auth.Manager — эталонная реализация Authenticator.
@@ -158,6 +175,7 @@ func (srv *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, srv.sessionCookie(token))
+	srv.publishDevicePaired(session.DeviceID)
 	srv.writeJSON(w, http.StatusOK, sessionBody{DeviceName: session.DeviceName})
 }
 
@@ -205,6 +223,54 @@ func (srv *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	srv.writeJSON(w, http.StatusOK, list)
 }
 
+// handleRenameDevice переименовывает устройство по ID из пути. Шаг
+// подтверждения не нужен: переименование косметическое и не трогает сессии.
+func (srv *Server) handleRenameDevice(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "device id must be a positive number")
+		return
+	}
+	var body renameDeviceRequest
+	if !srv.decodeJSON(w, r, &body, maxDeviceNameBody) {
+		return
+	}
+	switch err := srv.deps.Auth.RenameDevice(r.Context(), id, body.Name); {
+	case err == nil:
+		srv.publishDeviceRenamed(id)
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, errs.ErrInvalid):
+		srv.writeError(w, http.StatusUnprocessableEntity, "invalid_device_name",
+			"device name must be 1..64 characters without control characters")
+	case errors.Is(err, errs.ErrNotFound):
+		srv.writeError(w, http.StatusNotFound, "not_found", "device not found")
+	default:
+		srv.deps.Logger.Error("rename device", "device_id", id, "error", err)
+		srv.writeError(w, http.StatusInternalServerError, "internal", "internal error")
+	}
+}
+
+// handleRevokeOthers отзывает все устройства, кроме текущего. Действие
+// обрывает чужие сессии, поэтому требует свежего passkey-подтверждения.
+func (srv *Server) handleRevokeOthers(w http.ResponseWriter, r *http.Request) {
+	if !srv.requireStepUp(w, r) {
+		return
+	}
+	session := sessionFrom(r.Context())
+	if session == nil {
+		srv.writeError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
+		return
+	}
+	revoked, err := srv.deps.Auth.RevokeOthers(r.Context(), session.DeviceID)
+	if err != nil {
+		srv.deps.Logger.Error("revoke other devices", "device_id", session.DeviceID, "error", err)
+		srv.writeError(w, http.StatusInternalServerError, "internal", "internal error")
+		return
+	}
+	srv.publishDevicesRevokedOthers(revoked)
+	srv.writeJSON(w, http.StatusOK, revokeOthersBody{Revoked: revoked})
+}
+
 // handleRevokeDevice отзывает устройство по ID из пути.
 func (srv *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -221,6 +287,7 @@ func (srv *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	switch err := srv.deps.Auth.RevokeDevice(r.Context(), id); {
 	case err == nil:
+		srv.publishDeviceRevoked(id)
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, errs.ErrNotFound):
 		srv.writeError(w, http.StatusNotFound, "not_found", "device not found")

@@ -61,6 +61,15 @@ export type Run = {
 	ip: string;
 };
 
+// ActiveRun — запуск, который выполняется прямо сейчас; зеркало
+// activeRunBody из GET /api/runs/active. startedAt — время в UTC.
+export type ActiveRun = {
+	scriptId: number;
+	runId: number;
+	scriptName: string;
+	startedAt: string;
+};
+
 export type Container = {
 	id: string;
 	name: string;

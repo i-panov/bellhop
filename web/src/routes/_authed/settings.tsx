@@ -51,6 +51,7 @@ function SettingsPage() {
 				error: screen.devicesError,
 				onRevoke: screen.revoke,
 			}}
+			deviceManagement={screen.deviceManagement}
 			push={{
 				supported: screen.push.supported,
 				permission: screen.push.permission,

@@ -35,6 +35,20 @@ export class FakeEventSource {
 		return source;
 	}
 
+	// find ищет поток по URL: на авторизованных экранах всегда есть общий
+	// /api/stream/events, поэтому «первый инстанс» — не экранный поток.
+	static find(url: string): FakeEventSource | undefined {
+		return FakeEventSource.instances.find((source) => source.url === url);
+	}
+
+	static require(url: string): FakeEventSource {
+		const source = FakeEventSource.find(url);
+		if (source === undefined) {
+			throw new Error(`EventSource ${url} was not created`);
+		}
+		return source;
+	}
+
 	close() {
 		this.closed = true;
 		this.readyState = FakeEventSource.CLOSED;

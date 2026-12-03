@@ -9,13 +9,16 @@ export type RecentRunsState =
 	| { kind: "error"; message: string }
 	| { kind: "ready"; runs: Run[]; names: Map<number, string> };
 
-// useRecentRuns загружает последние запуски и имена скриптов один раз на
-// монтирование: дашборд не поллит, а список запусков обновляется при переходе
-// на экран заново.
-export function useRecentRuns(): RecentRunsState {
+// useRecentRuns загружает последние запуски и имена скриптов. Кроме
+// монтирования список перечитывается, когда меняется refetchKey — счётчик
+// событий run из общего потока. Эффект зависит только от ключа: загруженные
+// данные не должны становиться поводом для следующего запроса.
+export function useRecentRuns(refetchKey: number): RecentRunsState {
 	const [state, setState] = useState<RecentRunsState>({ kind: "loading" });
 
 	useEffect(() => {
+		// Ключ читается только как зависимость эффекта.
+		void refetchKey;
 		let active = true;
 		const load = async () => {
 			const [runsResult, scriptsResult] = await Promise.allSettled([
@@ -55,7 +58,7 @@ export function useRecentRuns(): RecentRunsState {
 		return () => {
 			active = false;
 		};
-	}, []);
+	}, [refetchKey]);
 
 	return state;
 }

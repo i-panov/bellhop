@@ -1,11 +1,12 @@
 import { Link } from "@tanstack/react-router";
 
 import type { Device, Health, Session, SubsystemStatus } from "../../api/types";
+import type { DeviceManagement } from "../../hooks/useDeviceManagement";
 import type { MetricsIntervalScreen } from "../../hooks/useMetricsInterval";
 import { useOnline } from "../../hooks/useOnline";
 import type { NotificationPermissionState } from "../../hooks/usePush";
-import { formatStartedAt } from "../../lib/format";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { DevicesSection } from "./DevicesSection";
 import { MonitoringSection } from "./MonitoringSection";
 
 const cardClass =
@@ -183,104 +184,6 @@ function SecuritySection({
 	);
 }
 
-function DeviceRow({
-	device,
-	self,
-	revoking,
-	onRevoke,
-}: {
-	device: Device;
-	self: boolean;
-	revoking: boolean;
-	onRevoke: (device: Device) => void;
-}) {
-	const online = useOnline();
-	return (
-		<tr className="border-t border-slate-800">
-			<td className="py-2 pr-2">
-				<span className="text-slate-100">{device.name}</span>
-				{self ? (
-					<span className="ml-2 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300">
-						это устройство
-					</span>
-				) : null}
-			</td>
-			<td className="py-2 pr-2 text-xs text-slate-500">
-				{formatStartedAt(device.lastSeen)}
-			</td>
-			<td className="py-2 text-right">
-				<button
-					type="button"
-					onClick={() => onRevoke(device)}
-					disabled={revoking || !online}
-					title={online ? undefined : "Нет сети"}
-					aria-disabled={online ? undefined : true}
-					className={`${secondaryButtonClass} text-rose-300 hover:border-rose-500`}
-				>
-					{revoking ? "Отзываю…" : "Отозвать"}
-				</button>
-			</td>
-		</tr>
-	);
-}
-
-function DevicesSection({
-	devices,
-	revokingId,
-	error,
-	onRevoke,
-}: {
-	devices: Device[];
-	revokingId: number | null;
-	error: string | null;
-	onRevoke: (device: Device) => void;
-}) {
-	return (
-		<section aria-labelledby="settings-devices" className={cardClass}>
-			<SectionTitle id="settings-devices">Устройства</SectionTitle>
-			<p className="text-xs text-slate-500">
-				Активные устройства. Отзыв чужого устройства требует подтверждения
-				passkey.
-			</p>
-			{error === null ? null : (
-				<p role="alert" className="text-sm text-rose-400">
-					{error}
-				</p>
-			)}
-			{devices.length === 0 ? (
-				<p className="text-sm text-slate-500">Подключённых устройств нет.</p>
-			) : (
-				<table className="w-full text-left text-sm">
-					<thead>
-						<tr className="text-[11px] uppercase tracking-wide text-slate-500">
-							<th scope="col" className="pr-2 pb-1 font-medium">
-								Устройство
-							</th>
-							<th scope="col" className="pr-2 pb-1 font-medium">
-								Последняя активность
-							</th>
-							<th scope="col" className="pb-1 text-right font-medium">
-								Действие
-							</th>
-						</tr>
-					</thead>
-					<tbody>
-						{devices.map((device) => (
-							<DeviceRow
-								key={device.id}
-								device={device}
-								self={device.self}
-								revoking={revokingId === device.id}
-								onRevoke={onRevoke}
-							/>
-						))}
-					</tbody>
-				</table>
-			)}
-		</section>
-	);
-}
-
 function PushSection({
 	supported,
 	permission,
@@ -415,6 +318,7 @@ export type SettingsViewProps = {
 		error: string | null;
 		onRevoke: (device: Device) => void;
 	};
+	deviceManagement: DeviceManagement;
 	push: {
 		supported: boolean;
 		permission: NotificationPermissionState;
@@ -438,6 +342,7 @@ export function SettingsView({
 	device,
 	security,
 	devices,
+	deviceManagement,
 	push,
 	monitoring,
 	logoutDialog,
@@ -462,6 +367,7 @@ export function SettingsView({
 					revokingId={devices.revokingId}
 					error={devices.error}
 					onRevoke={devices.onRevoke}
+					management={deviceManagement}
 				/>
 				<PushSection
 					supported={push.supported}
@@ -485,6 +391,17 @@ export function SettingsView({
 				busy={logoutDialog.busy}
 				onCancel={logoutDialog.onCancel}
 				onConfirm={logoutDialog.onConfirm}
+			/>
+
+			<ConfirmDialog
+				open={deviceManagement.revokeOthers.open}
+				title="Отозвать остальные устройства?"
+				description="Все другие устройства потеряют доступ к панели. Текущее устройство останется подключённым."
+				confirmLabel="Отозвать"
+				tone="danger"
+				busy={deviceManagement.revokeOthers.busy}
+				onCancel={deviceManagement.revokeOthers.cancel}
+				onConfirm={deviceManagement.revokeOthers.confirm}
 			/>
 		</>
 	);

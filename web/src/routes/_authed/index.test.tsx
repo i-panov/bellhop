@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { invalidateSession } from "../../api/session";
 import type {
+	ActiveRun,
 	Point,
 	ProcessList,
 	Run,
@@ -187,6 +188,7 @@ function dashboardFetch(
 		latest?: Response;
 		history?: (range: string) => Response;
 		processes?: () => Response | Promise<Response>;
+		active?: () => Response | Promise<Response>;
 	} = {},
 ): FetchHandler {
 	return (url) => {
@@ -205,6 +207,9 @@ function dashboardFetch(
 		}
 		if (url === "/api/runs?limit=5") {
 			return jsonResponse(runs);
+		}
+		if (url === "/api/runs/active") {
+			return options.active?.() ?? jsonResponse([]);
 		}
 		if (url === "/api/scripts") {
 			return jsonResponse(scripts);
@@ -353,6 +358,42 @@ describe("dashboard", () => {
 		expect(screen.getByText("Ошибка")).toBeInTheDocument();
 		expect(screen.getByText(shortDuration)).toBeInTheDocument();
 		expect(screen.getByText(minuteDuration)).toBeInTheDocument();
+	});
+
+	it("refetches recent runs and pulses while a run is active", async () => {
+		let activeRuns: ActiveRun[] = [];
+		const fetchMock = stubFetch(
+			dashboardFetch({ active: () => jsonResponse(activeRuns) }),
+		);
+		await renderAt("/");
+		await screen.findByText("13%");
+
+		const runCalls = () =>
+			fetchMock.mock.calls.filter(
+				([input]) => requestUrl(input) === "/api/runs?limit=5",
+			).length;
+		expect(runCalls()).toBe(1);
+		expect(screen.queryByTestId("recent-runs-pulse")).toBeNull();
+
+		activeRuns = [
+			{
+				scriptId: 1,
+				runId: 7,
+				scriptName: "Бэкап",
+				startedAt: "2026-12-01T12:00:00Z",
+			},
+		];
+		act(() =>
+			FakeEventSource.require("/api/stream/events").emit("run", {
+				action: "started",
+				runId: 7,
+				scriptId: 1,
+				scriptName: "Бэкап",
+			}),
+		);
+
+		await waitFor(() => expect(runCalls()).toBe(2));
+		expect(await screen.findByTestId("recent-runs-pulse")).toBeInTheDocument();
 	});
 
 	it("requests metrics history once per range change", async () => {

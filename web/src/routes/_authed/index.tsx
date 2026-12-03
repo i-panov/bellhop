@@ -6,6 +6,7 @@ import { ProcessesPanel } from "../../components/ProcessesPanel";
 import { RangeSwitch, rangeLabel } from "../../components/RangeSwitch";
 import { SensorsSection } from "../../components/SensorsSection";
 import { Tile, type TileTone } from "../../components/Tile";
+import { useLive } from "../../hooks/useLiveEvents";
 import { type MetricsRange, useMetrics } from "../../hooks/useMetrics";
 import { type RecentRunsState, useRecentRuns } from "../../hooks/useRecentRuns";
 import {
@@ -223,12 +224,27 @@ function RunRow({ run, name }: { run: Run; name: string }) {
 	);
 }
 
-function RecentRuns({ state }: { state: RecentRunsState }) {
+function RecentRuns({
+	state,
+	running,
+}: {
+	state: RecentRunsState;
+	running: boolean;
+}) {
 	return (
 		<section className="space-y-2">
-			<h2 className="text-sm font-semibold text-slate-300">
-				Последние запуски
-			</h2>
+			<div className="flex items-center gap-2">
+				<h2 className="text-sm font-semibold text-slate-300">
+					Последние запуски
+				</h2>
+				{running ? (
+					<output
+						data-testid="recent-runs-pulse"
+						aria-label="Есть активный запуск"
+						className="inline-block h-2 w-2 animate-pulse rounded-full bg-emerald-400"
+					/>
+				) : null}
+			</div>
 			{state.kind === "loading" ? (
 				<div
 					data-testid="runs-skeleton"
@@ -261,7 +277,8 @@ function RecentRuns({ state }: { state: RecentRunsState }) {
 
 function DashboardPage() {
 	const { latest, series, range, setRange, offline } = useMetrics();
-	const recent = useRecentRuns();
+	const live = useLive();
+	const recent = useRecentRuns(live.versions.runs);
 
 	return (
 		<div className="space-y-4">
@@ -294,7 +311,7 @@ function DashboardPage() {
 
 			<ProcessesPanel />
 
-			<RecentRuns state={recent} />
+			<RecentRuns state={recent} running={live.active.length > 0} />
 		</div>
 	);
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { humanizeError } from "../api/client";
 import { scriptsApi } from "../api/scripts";
-import { useSSE } from "./useSSE";
+import { type SSEStatus, useSSE } from "./useSSE";
 
 export type RunDone = { status: string; exitCode: number };
 
@@ -52,6 +52,7 @@ export function useRunStream(runId: number): {
 	lines: string[];
 	done: RunDone | null;
 	error: string | null;
+	status: SSEStatus;
 } {
 	const [lines, setLines] = useState<string[]>([]);
 	const [done, setDone] = useState<RunDone | null>(null);
@@ -151,5 +152,5 @@ export function useRunStream(runId: number): {
 		void task();
 	}, [status, reload]);
 
-	return { lines, done, error };
+	return { lines, done, error, status };
 }

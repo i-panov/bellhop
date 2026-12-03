@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { humanizeError } from "../../../api/client";
 import { scriptsApi } from "../../../api/scripts";
 import type { Run } from "../../../api/types";
+import { useLive } from "../../../hooks/useLiveEvents";
 import { useOnline } from "../../../hooks/useOnline";
 import { useRunStream } from "../../../hooks/useRunStream";
 import {
@@ -32,7 +33,13 @@ function RunView({ runId }: { runId: number }) {
 	const [cancelError, setCancelError] = useState<string | null>(null);
 	const [cancelling, setCancelling] = useState(false);
 	const online = useOnline();
-	const { lines, done, error: streamError } = useRunStream(runId);
+	const { lastRunEvent } = useLive();
+	const {
+		lines,
+		done,
+		error: streamError,
+		status: streamStatus,
+	} = useRunStream(runId);
 
 	const loadMeta = useCallback(async () => {
 		try {
@@ -61,6 +68,22 @@ function RunView({ runId }: { runId: number }) {
 		};
 		void task();
 	}, [done, loadMeta]);
+
+	// Запуск мог стартовать на другом устройстве: общий поток сообщает о нём
+	// раньше, чем собственный поток запуска успевает открыться. Если своего
+	// соединения нет, метаданные перечитываем по событию.
+	useEffect(() => {
+		if (lastRunEvent === null || lastRunEvent.runId !== runId) {
+			return;
+		}
+		if (streamStatus === "open" || streamStatus === "connecting") {
+			return;
+		}
+		const task = async () => {
+			await loadMeta();
+		};
+		void task();
+	}, [lastRunEvent, loadMeta, runId, streamStatus]);
 
 	const status = done?.status ?? run?.status ?? "running";
 	const finished = status !== "running";
