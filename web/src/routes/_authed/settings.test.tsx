@@ -111,6 +111,7 @@ function optionalResponse(
 type ServerOptions = {
 	devices?: Device[];
 	sessionName?: string;
+	hasPasskey?: boolean;
 	revoke?: (id: number, attempt: number) => Response;
 	registerBegin?: () => Response;
 	stepUpBegin?: () => Response;
@@ -131,6 +132,7 @@ function createServer(options: ServerOptions = {}) {
 				: jsonResponse({
 						deviceName: options.sessionName ?? "Pixel",
 						deviceId: 1,
+						hasPasskey: options.hasPasskey ?? false,
 					});
 		}
 		if (url === "/api/devices") {
@@ -343,6 +345,18 @@ describe("settings screen", () => {
 		).toHaveLength(1);
 	});
 
+	it("shows the existing passkey and offers to add another", async () => {
+		stubFetch(createServer({ hasPasskey: true }));
+		await renderAt("/settings");
+
+		expect(
+			await screen.findByText("Passkey добавлен на это устройство"),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Добавить ещё passkey" }),
+		).toBeInTheDocument();
+	});
+
 	it("registers a passkey with begin and finish envelopes", async () => {
 		webauthn.startRegistration.mockResolvedValue(registrationCredential);
 		const fetchMock = stubFetch(createServer());
@@ -353,7 +367,10 @@ describe("settings screen", () => {
 		);
 
 		expect(
-			await screen.findByText("passkey добавлен на это устройство"),
+			await screen.findByText("Passkey добавлен на это устройство"),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Добавить ещё passkey" }),
 		).toBeInTheDocument();
 		expect(webauthn.startRegistration).toHaveBeenCalledWith({
 			optionsJSON: registrationBegin.publicKey,

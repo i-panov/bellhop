@@ -94,6 +94,18 @@ func (st *Store) CredentialsByDevice(ctx context.Context, deviceID int64) ([]Cre
 	return list, nil
 }
 
+// HasCredentials сообщает, есть ли у устройства хотя бы один passkey.
+func (st *Store) HasCredentials(ctx context.Context, deviceID int64) (bool, error) {
+	var count int
+	if err := st.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM webauthn_credentials WHERE device_id = ?`,
+		deviceID).Scan(&count); err != nil {
+		return false, fmt.Errorf("count credentials of device %d: %w", deviceID, err)
+	}
+
+	return count > 0, nil
+}
+
 // CredentialByID возвращает креденшел по его WebAuthn-ID; неизвестный ID
 // даёт errs.ErrNotFound.
 func (st *Store) CredentialByID(ctx context.Context, credentialID []byte) (Credential, error) {

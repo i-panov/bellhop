@@ -61,11 +61,13 @@ type pairRequest struct {
 	Token string `json:"token"`
 }
 
-// sessionBody — ответ с именем и ID текущего устройства. DeviceID опускается
-// в ответе пейринга, где сервер отдаёт только имя: поле заполняет GET /api/session.
+// sessionBody — ответ с именем, ID текущего устройства и наличием passkey.
+// DeviceID опускается в ответе пейринга, где сервер отдаёт только имя: поле
+// заполняет GET /api/session.
 type sessionBody struct {
 	DeviceName string `json:"deviceName"`
 	DeviceID   int64  `json:"deviceId,omitempty"`
+	HasPasskey bool   `json:"hasPasskey"`
 }
 
 // deviceBody — элемент ответа GET /api/devices. Self отмечает устройство
@@ -190,14 +192,23 @@ func (srv *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	srv.writeJSON(w, http.StatusOK, sessionBody{DeviceName: session.DeviceName})
 }
 
-// handleSession отдаёт имя устройства текущей сессии.
+// handleSession отдаёт имя устройства текущей сессии и наличие passkey.
 func (srv *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	session := sessionFrom(r.Context())
 	if session == nil {
 		srv.writeError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 		return
 	}
-	srv.writeJSON(w, http.StatusOK, sessionBody{DeviceName: session.DeviceName, DeviceID: session.DeviceID})
+	hasPasskey, err := srv.deps.Store.HasCredentials(r.Context(), session.DeviceID)
+	if err != nil {
+		srv.writeInternalError(w, "check passkey", err)
+		return
+	}
+	srv.writeJSON(w, http.StatusOK, sessionBody{
+		DeviceName: session.DeviceName,
+		DeviceID:   session.DeviceID,
+		HasPasskey: hasPasskey,
+	})
 }
 
 // handleLogout удаляет сессию и гасит cookie.

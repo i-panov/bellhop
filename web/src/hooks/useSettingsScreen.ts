@@ -166,6 +166,17 @@ export function useSettingsScreen(): SettingsScreen {
 		setSecurityNotice(null);
 		try {
 			await registerPasskey();
+			// Сервер уже знает о креденшеле: обновляем локальную сессию, чтобы
+			// кнопка сразу стала вторичной, и сбрасываем кеш /api/session.
+			invalidateSession();
+			setState((previous) =>
+				previous.kind === "ready"
+					? {
+							...previous,
+							session: { ...previous.session, hasPasskey: true },
+						}
+					: previous,
+			);
 			setSecurityNotice({ kind: "registered" });
 		} catch (cause) {
 			if (cause instanceof ApiError && cause.code === "passkey_unavailable") {

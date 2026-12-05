@@ -62,6 +62,12 @@ func TestCredentialLifecycle(t *testing.T) {
 	if len(byDevice) != 1 {
 		t.Fatalf("CredentialsByDevice() = %+v, want one credential", byDevice)
 	}
+	if has, err := st.HasCredentials(ctx, deviceID); err != nil || !has {
+		t.Errorf("HasCredentials() = %v, %v; want true", has, err)
+	}
+	if has, err := st.HasCredentials(ctx, deviceID+100); err != nil || has {
+		t.Errorf("HasCredentials(missing) = %v, %v; want false", has, err)
+	}
 
 	if err := st.UpdateSignCount(ctx, []byte("credential-1"), 9); err != nil {
 		t.Fatalf("UpdateSignCount() error = %v", err)

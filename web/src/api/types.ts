@@ -1,4 +1,9 @@
-export type Session = { deviceName: string; deviceId: number };
+export type Session = {
+	deviceName: string;
+	deviceId: number;
+	// hasPasskey — у текущего устройства есть хотя бы один passkey.
+	hasPasskey?: boolean;
+};
 
 export type Snapshot = {
 	at: string;

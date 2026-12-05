@@ -152,10 +152,12 @@ function SecurityNoticeText({ notice }: { notice: SecurityNotice | null }) {
 }
 
 function SecuritySection({
+	hasPasskey,
 	notice,
 	busy,
 	onAdd,
 }: {
+	hasPasskey: boolean;
 	notice: SecurityNotice | null;
 	busy: boolean;
 	onAdd: () => void;
@@ -169,17 +171,28 @@ function SecuritySection({
 				Passkey заменяет пароль и подтверждает опасные действия (например, отзыв
 				чужого устройства).
 			</p>
+			{hasPasskey ? (
+				<output className="block text-sm text-emerald-400">
+					Passkey добавлен на это устройство
+				</output>
+			) : null}
 			<button
 				type="button"
 				onClick={onAdd}
 				disabled={busy || unavailable || !online}
 				title={online ? undefined : "Нет сети"}
 				aria-disabled={online ? undefined : true}
-				className={primaryButtonClass}
+				className={hasPasskey ? secondaryButtonClass : primaryButtonClass}
 			>
-				{busy ? "Добавляю passkey…" : "Добавить passkey"}
+				{busy
+					? "Добавляю passkey…"
+					: hasPasskey
+						? "Добавить ещё passkey"
+						: "Добавить passkey"}
 			</button>
-			<SecurityNoticeText notice={notice} />
+			<SecurityNoticeText
+				notice={hasPasskey && notice?.kind === "registered" ? null : notice}
+			/>
 		</section>
 	);
 }
@@ -358,6 +371,7 @@ export function SettingsView({
 					onLogout={device.onLogout}
 				/>
 				<SecuritySection
+					hasPasskey={data.session.hasPasskey ?? false}
 					notice={security.notice}
 					busy={security.busy}
 					onAdd={security.onAdd}

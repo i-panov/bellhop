@@ -354,12 +354,50 @@ func TestSessionWithCookieReturnsDevice(t *testing.T) {
 	body := decodeJSON[struct {
 		DeviceName string `json:"deviceName"`
 		DeviceID   int64  `json:"deviceId"`
+		HasPasskey bool   `json:"hasPasskey"`
 	}](t, rec)
 	if body.DeviceName != "Pixel" {
 		t.Errorf("deviceName = %q, want Pixel", body.DeviceName)
 	}
 	if body.DeviceID != 7 {
 		t.Errorf("deviceId = %d, want 7", body.DeviceID)
+	}
+	if body.HasPasskey {
+		t.Error("hasPasskey = true, want false without credentials")
+	}
+}
+
+func TestSessionReportsPasskeyPresence(t *testing.T) {
+	t.Parallel()
+
+	deps := testDeps(t)
+	deviceID, err := deps.Store.CreateDevice(t.Context(), "Pixel")
+	if err != nil {
+		t.Fatalf("CreateDevice() error = %v", err)
+	}
+	err = deps.Store.SaveCredential(t.Context(), store.Credential{
+		DeviceID:     deviceID,
+		CredentialID: []byte("credential"),
+		PublicKey:    []byte("public-key"),
+	})
+	if err != nil {
+		t.Fatalf("SaveCredential() error = %v", err)
+	}
+	deps.Auth = &stubAuth{session: &auth.Session{DeviceID: deviceID, DeviceName: "Pixel"}}
+	handler := httpapi.New(deps).Handler()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/session", http.NoBody)
+	req.AddCookie(&http.Cookie{Name: "__Host-bellhop_session", Value: "session-token"})
+	rec := doRequest(handler, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	body := decodeJSON[struct {
+		HasPasskey bool `json:"hasPasskey"`
+	}](t, rec)
+	if !body.HasPasskey {
+		t.Error("hasPasskey = false, want true for device with a credential")
 	}
 }
 
