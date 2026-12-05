@@ -65,6 +65,23 @@ func (st *Store) StartRun(ctx context.Context, scriptID int64, device, clientIP 
 	return id, nil
 }
 
+// SetRunLogPath сохраняет путь файла лога до завершения запуска. HTTP-слой
+// вызывает его сразу после создания файла: журнал доступен во время
+// выполнения, а стартовая уборка не удаляет файл как осиротевший, если
+// процесс упадёт. Запуск мог успеть завершиться: одинаковый путь в
+// FinishRun ничего не испортит.
+func (st *Store) SetRunLogPath(ctx context.Context, id int64, path string) error {
+	if id <= 0 || path == "" {
+		return fmt.Errorf("run %d log path: %w", id, errs.ErrInvalid)
+	}
+	if _, err := st.db.ExecContext(ctx,
+		`UPDATE runs SET log_path = ? WHERE id = ?`, path, id); err != nil {
+		return fmt.Errorf("set run %d log path: %w", id, err)
+	}
+
+	return nil
+}
+
 // FinishRun записывает итог запуска. Завершить можно только запуск в статусе
 // running, причём итоговый статус обязан быть терминальным; повторное
 // завершение и отсутствующий ID дают errs.ErrNotFound.
@@ -77,8 +94,11 @@ func (st *Store) FinishRun(ctx context.Context, id int64, run *scripts.Run) erro
 		finishedAt = time.Now().UTC()
 	}
 
+	// Пустой LogPath (паника до открытия файла) не должен затирать путь,
+	// сохранённый SetRunLogPath в начале запуска: иначе файл станет сиротой.
 	res, err := st.db.ExecContext(ctx,
-		`UPDATE runs SET status = ?, exit_code = ?, finished_at = ?, log_path = ?
+		`UPDATE runs SET status = ?, exit_code = ?, finished_at = ?,
+			log_path = COALESCE(NULLIF(?, ''), log_path)
 		 WHERE id = ? AND status = ?`,
 		run.Status, run.ExitCode, finishedAt.UTC(), run.LogPath, id, scripts.StatusRunning)
 	if err != nil {

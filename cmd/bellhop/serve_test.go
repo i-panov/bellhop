@@ -55,7 +55,7 @@ func apiCall(t *testing.T, baseURL, cookie, method, path, body string) (int, []b
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Requested-With", "bellhop")
 	if cookie != "" {
-		req.AddCookie(&http.Cookie{Name: "bellhop_session", Value: cookie})
+		req.AddCookie(&http.Cookie{Name: "__Host-bellhop_session", Value: cookie})
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -96,7 +96,7 @@ func pairDevice(t *testing.T, baseURL, token string) string {
 		t.Fatalf("pair status = %d: %s", resp.StatusCode, raw)
 	}
 	for _, cookie := range resp.Cookies() {
-		if cookie.Name == "bellhop_session" {
+		if cookie.Name == "__Host-bellhop_session" {
 			return cookie.Value
 		}
 	}

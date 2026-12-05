@@ -117,6 +117,12 @@ var (
 	errPingResolve = errors.New("resolve ping target")
 	// errPingReply — ответ на эхо не пришёл за отведённое время.
 	errPingReply = errors.New("ping reply timeout")
+	// errPingSocket — временный сбой сокета (например, EMFILE): это не повод
+	// считать ICMP недоступным и обрывать раунд.
+	errPingSocket = errors.New("icmp socket error")
+	// errSmartStandby — устройство в режиме ожидания: smartctl с -n standby
+	// не раскручивает диск и возвращает код с битом 2.
+	errSmartStandby = errors.New("smart device is in standby")
 )
 
 // netCounters — счётчики байтов одного интерфейса из /proc/net/dev.
@@ -159,15 +165,18 @@ type Sensors struct {
 	// SMARTEnabled включает опрос smartctl.
 	SMARTEnabled bool
 
-	mu              sync.Mutex
-	latest          SensorSnapshot
-	pending         []Observation
-	prevNet         map[string]netCounters
-	prevNetAt       time.Time
-	degraded        map[string]bool
-	icmpUnavailable bool
-	smartMissing    bool
-	piMissing       bool
+	mu             sync.Mutex
+	latest         SensorSnapshot
+	pending        []Observation
+	prevNet        map[string]netCounters
+	prevNetAt      time.Time
+	degraded       map[string]bool
+	pingWarnedAt   time.Time
+	socketWarnedAt time.Time
+	// collected — наблюдения, собранные RunFast для сэмплера.
+	collected    []Observation
+	smartMissing bool
+	piMissing    bool
 }
 
 // NewSensors создаёт коллектор с настоящими источниками и пустым снимком.
@@ -206,10 +215,61 @@ func (s *Sensors) Snapshot() SensorSnapshot {
 	return snapshot
 }
 
+// RunFast собирает быстрые датчики в отдельной горутине: statfs и обход
+// hwmon могут блокироваться на зависшем диске или шине, и это не должно
+// задерживать чтение /proc и SSE-поток метрик. Наблюдения копятся в collected,
+// их забирает сэмплер (DrainCollected).
+func (s *Sensors) RunFast(ctx context.Context, interval func() time.Duration) {
+	period := interval()
+	if period <= 0 {
+		period = time.Second
+	}
+	ticker := time.NewTicker(period)
+	defer ticker.Stop()
+
+	collect := func(now time.Time) {
+		observations := s.Tick(now)
+		if len(observations) == 0 {
+			return
+		}
+		s.mu.Lock()
+		s.collected = append(s.collected, observations...)
+		s.mu.Unlock()
+	}
+
+	collect(time.Now())
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			// Период меняется из UI: переставляем тикер без перезапуска.
+			if next := interval(); next > 0 && next != period {
+				period = next
+				ticker.Reset(period)
+			}
+			collect(now)
+		}
+	}
+}
+
+// DrainCollected отдаёт накопленные RunFast наблюдения и очищает буфер.
+func (s *Sensors) DrainCollected() []Observation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.collected) == 0 {
+		return nil
+	}
+	observations := mergeObservations(s.collected)
+	s.collected = nil
+
+	return observations
+}
+
 // Tick снимает быстрые показатели (температуры, сеть, диски), обновляет снимок
 // и отдаёт наблюдения для свёртки. Медленные наблюдения, накопленные ping,
-// SMART и vcgencmd, тоже попадают в результат: сэмплер скармливает их
-// свёртке на каждом тике.
+// SMART и vcgencmd, тоже попадают в результат: RunFast складывает его в
+// collected, а сэмплер скармливает свёртке на каждом тике.
 func (s *Sensors) Tick(now time.Time) []Observation {
 	if now.IsZero() {
 		now = s.now()
@@ -223,10 +283,14 @@ func (s *Sensors) Tick(now time.Time) []Observation {
 		observations = append(observations, Observation{
 			Series: temperature.Series,
 			Value:  temperature.Value,
+			At:     now,
 		})
 	}
 	observations = append(observations, networkObservations...)
 	observations = append(observations, diskObservations...)
+	for index := range observations {
+		observations[index].At = now
+	}
 
 	s.mu.Lock()
 	s.latest.At = now
@@ -285,6 +349,11 @@ func (s *Sensors) networkRates(now time.Time) ([]NetworkRate, []Observation) {
 		if !s.interfaceUp(current.name) {
 			continue
 		}
+		if ephemeralInterface(current.name) {
+			// veth/docker/bridge-интерфейсы меняют имя при каждом запуске
+			// контейнера: их ряды только мусорят историю и выбор датчиков.
+			continue
+		}
 		rate := NetworkRate{Iface: current.name, Loopback: current.name == "lo"}
 		old, known := previous[current.name]
 		// Сброс счётчика (перезапуск интерфейса или обёртка) не даёт скорости:
@@ -307,6 +376,18 @@ func (s *Sensors) networkRates(now time.Time) ([]NetworkRate, []Observation) {
 	slices.SortFunc(rates, func(left, right NetworkRate) int { return strings.Compare(left.Iface, right.Iface) })
 
 	return rates, observations
+}
+
+// ephemeralInterface сообщает, что имя интерфейса относится к контейнерным
+// или виртуальным сетям с нестабильным именем.
+func ephemeralInterface(name string) bool {
+	for _, prefix := range [...]string{"veth", "docker", "br-", "virbr", "vnet"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // interfaceUp сообщает, что интерфейс поднят. Если sysfs не отвечает, интерфейс
@@ -333,10 +414,19 @@ func (s *Sensors) disks() ([]DiskUsage, []Observation) {
 	entries := parseMounts(bytes.NewReader(data))
 	disks := make([]DiskUsage, 0, len(entries))
 	observations := make([]Observation, 0, 2*len(entries))
+	seen := make(map[syscall.Fsid]struct{}, len(entries))
 	for _, entry := range entries {
 		var stat syscall.Statfs_t
 		if err := syscall.Statfs(entry.mount, &stat); err != nil {
 			continue
+		}
+		// Один ФС может быть смонтирован несколько раз (bind-mount, btrfs-
+		// субтома): показываем его один раз по первому монтированию.
+		if fsid := stat.Fsid; fsid != (syscall.Fsid{}) {
+			if _, duplicate := seen[fsid]; duplicate {
+				continue
+			}
+			seen[fsid] = struct{}{}
 		}
 		blockSize := uint64(stat.Bsize) //nolint:gosec // Bsize — размер блока ФС, он всегда положителен.
 		total := stat.Blocks * blockSize
@@ -485,6 +575,7 @@ func readHwmonTemps(root string) ([]Temperature, error) {
 		return nil, fmt.Errorf("read hwmon: %w", err)
 	}
 	temperatures := make([]Temperature, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "hwmon") {
 			continue
@@ -507,8 +598,15 @@ func readHwmonTemps(root string) ([]Temperature, error) {
 			if label == "" {
 				label = strings.TrimSuffix(filepath.Base(input), "_input")
 			}
+			series := "temp." + chip + "." + label
+			if _, duplicate := seen[series]; duplicate {
+				// Два чипа с одинаковым name и меткой (типично для двух NVMe):
+				// добавляем имя hwmon-каталога, чтобы не потерять датчик.
+				series += "@" + entry.Name()
+			}
+			seen[series] = struct{}{}
 			temperatures = append(temperatures, Temperature{
-				Series: "temp." + chip + "." + label,
+				Series: series,
 				Label:  label,
 				Value:  value,
 			})
@@ -525,6 +623,7 @@ func readThermalTemps(root string) []Temperature {
 		return nil
 	}
 	temperatures := make([]Temperature, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "thermal_zone") {
 			continue
@@ -538,8 +637,13 @@ func readThermalTemps(root string) []Temperature {
 		if !ok {
 			continue
 		}
+		series := "temp.thermal." + kind
+		if _, duplicate := seen[series]; duplicate {
+			series += "@" + entry.Name()
+		}
+		seen[series] = struct{}{}
 		temperatures = append(temperatures, Temperature{
-			Series: "temp.thermal." + kind,
+			Series: series,
 			Label:  kind,
 			Value:  value,
 		})

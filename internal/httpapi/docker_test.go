@@ -98,7 +98,7 @@ func dockerRequest(t *testing.T, handler http.Handler, method, path string) *htt
 	t.Helper()
 
 	req := httptest.NewRequestWithContext(t.Context(), method, path, http.NoBody)
-	req.AddCookie(&http.Cookie{Name: "bellhop_session", Value: "session-token"})
+	req.AddCookie(&http.Cookie{Name: "__Host-bellhop_session", Value: "session-token"})
 
 	return doRequest(handler, req)
 }

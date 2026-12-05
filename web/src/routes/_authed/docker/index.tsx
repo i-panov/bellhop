@@ -9,6 +9,7 @@ import type { Container } from "../../../api/types";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { ContainerBadges } from "../../../components/ContainerBadges";
 import { useOnline } from "../../../hooks/useOnline";
+import { useVisible } from "../../../hooks/useVisible";
 import { formatBytes, formatNumber } from "../../../lib/format";
 
 export const Route = createFileRoute("/_authed/docker/")({
@@ -242,6 +243,8 @@ function DockerPage() {
 	const [pending, setPending] = useState<PendingAction | null>(null);
 	const [busyId, setBusyId] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<string | null>(null);
+	const online = useOnline();
+	const visible = useVisible();
 	const mountedRef = useRef(true);
 	const loadingRef = useRef(false);
 
@@ -253,7 +256,7 @@ function DockerPage() {
 		try {
 			const items = await dockerApi.list();
 			if (mountedRef.current) {
-				setState({ kind: "ready", items });
+				setState({ kind: "ready", items: Array.isArray(items) ? items : [] });
 			}
 		} catch (cause) {
 			if (mountedRef.current) {
@@ -281,14 +284,19 @@ function DockerPage() {
 	// Автообновление выключено по умолчанию: список опрашивается только по
 	// явному включению тумблера, чтобы не будить радио без нужды.
 	useEffect(() => {
-		if (!autoRefresh) {
+		if (!autoRefresh || !online || !visible) {
 			return;
 		}
+		// Возврат на вкладку или в сеть — сразу свежий снимок, дальше по таймеру.
+		const task = async () => {
+			await load();
+		};
+		void task();
 		const timer = setInterval(() => {
 			void load();
 		}, autoRefreshIntervalMs);
 		return () => clearInterval(timer);
-	}, [autoRefresh, load]);
+	}, [autoRefresh, online, visible, load]);
 
 	function refresh() {
 		setRefreshing(true);

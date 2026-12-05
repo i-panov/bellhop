@@ -105,6 +105,7 @@ function BasicsFields({ values, onChange }: FieldsProps) {
 							name="script-kind"
 							checked={values.kind === "path"}
 							onChange={() => onChange({ kind: "path" })}
+							className="accent-emerald-500"
 						/>
 						Файл
 					</label>
@@ -114,6 +115,7 @@ function BasicsFields({ values, onChange }: FieldsProps) {
 							name="script-kind"
 							checked={values.kind === "inline"}
 							onChange={() => onChange({ kind: "inline" })}
+							className="accent-emerald-500"
 						/>
 						Команда
 					</label>
@@ -216,6 +218,7 @@ function CheckboxField({
 				type="checkbox"
 				checked={checked}
 				onChange={(event) => onChange(event.target.checked)}
+				className="accent-emerald-500"
 			/>
 			{label}
 		</label>
@@ -290,6 +293,12 @@ export function ScriptForm({
 
 	const patch = useCallback((next: Partial<ScriptInput>) => {
 		setValues((prev) => ({ ...prev, ...next }));
+		setSaved(false);
+	}, []);
+
+	const changeArgs = useCallback((value: string) => {
+		setArgsText(value);
+		setSaved(false);
 	}, []);
 
 	async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -329,7 +338,7 @@ export function ScriptForm({
 			<CommandFields
 				values={values}
 				argsText={argsText}
-				onArgsTextChange={setArgsText}
+				onArgsTextChange={changeArgs}
 				onChange={patch}
 			/>
 			<FlagsFields values={values} onChange={patch} />

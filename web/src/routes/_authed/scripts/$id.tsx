@@ -42,7 +42,8 @@ function RunRow({ run }: { run: Run }) {
 				</span>
 			</span>
 			<span className="text-slate-500">
-				код {run.exitCode} · {formatDuration(run.startedAt, run.finishedAt)} ·{" "}
+				{run.status === "running" ? "выполняется" : `код ${run.exitCode}`} ·{" "}
+				{formatDuration(run.startedAt, run.finishedAt)} ·{" "}
 				{formatStartedAt(run.startedAt)}
 			</span>
 			<p
@@ -257,7 +258,7 @@ function ScriptDetailPage() {
 				title={`Удалить «${state.script.name}»?`}
 				description={
 					deleteError ??
-					"Скрипт исчезнет из реестра. История запусков останется."
+					"Скрипт исчезнет из реестра. История запусков и файлы логов будут удалены."
 				}
 				confirmLabel="Удалить"
 				tone="danger"

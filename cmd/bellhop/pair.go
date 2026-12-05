@@ -29,8 +29,11 @@ func runPair(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+	if err := os.MkdirAll(cfg.DataDir, dataDirMode); err != nil {
 		return fmt.Errorf("data dir %q: %w", cfg.DataDir, err)
+	}
+	if err := ensurePrivateDir(cfg.DataDir); err != nil {
+		return err
 	}
 	st, err := store.Open(ctx, filepath.Join(cfg.DataDir, "bellhop.db"))
 	if err != nil {

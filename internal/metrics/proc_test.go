@@ -27,6 +27,20 @@ func TestParseCPU(t *testing.T) {
 	}
 }
 
+func TestParseCPUExcludesGuestFromTotal(t *testing.T) {
+	t.Parallel()
+
+	// guest и guest_nice ядро уже включает в user и nice: повторный учёт
+	// завысил бы знаменатель и занизил бы загрузку на хостах с виртуалками.
+	times, err := metrics.ParseCPU(strings.NewReader("cpu  100 0 100 800 0 0 0 0 40 10\n"))
+	if err != nil {
+		t.Fatalf("ParseCPU: %v", err)
+	}
+	if times.Total != 1000 || times.Idle != 800 {
+		t.Errorf("ParseCPU = %+v, want Total 1000 Idle 800", times)
+	}
+}
+
 func TestParseCPUWithoutSummaryLine(t *testing.T) {
 	t.Parallel()
 
@@ -88,8 +102,8 @@ func TestThermalPaths(t *testing.T) {
 	if len(paths) != len(want) || paths[0] != want[0] || paths[1] != want[1] {
 		t.Fatalf("ThermalPaths() = %v, want %v", paths, want)
 	}
-	if got := metrics.ReadTempC(paths); got != 50 {
-		t.Errorf("ReadTempC(ThermalPaths()) = %v, want 50", got)
+	if got, ok := metrics.ReadTempC(paths); got != 50 || !ok {
+		t.Errorf("ReadTempC(ThermalPaths()) = %v, %v, want 50, true", got, ok)
 	}
 	if got := metrics.ThermalPaths(filepath.Join(root, "missing")); len(got) != 0 {
 		t.Errorf("ThermalPaths(missing) = %v, want none", got)
@@ -138,13 +152,13 @@ func TestReadTempC(t *testing.T) {
 	}
 
 	missing := filepath.Join(t.TempDir(), "missing")
-	if got := metrics.ReadTempC([]string{missing, path}); got != 55 {
-		t.Errorf("ReadTempC = %v, want 55", got)
+	if got, ok := metrics.ReadTempC([]string{missing, path}); got != 55 || !ok {
+		t.Errorf("ReadTempC = %v, %v, want 55, true", got, ok)
 	}
-	if got := metrics.ReadTempC(nil); got != 0 {
-		t.Errorf("ReadTempC(nil) = %v, want 0", got)
+	if got, ok := metrics.ReadTempC(nil); got != 0 || ok {
+		t.Errorf("ReadTempC(nil) = %v, %v, want 0, false", got, ok)
 	}
-	if got := metrics.ReadTempC([]string{missing}); got != 0 {
-		t.Errorf("ReadTempC(missing) = %v, want 0", got)
+	if got, ok := metrics.ReadTempC([]string{missing}); got != 0 || ok {
+		t.Errorf("ReadTempC(missing) = %v, %v, want 0, false", got, ok)
 	}
 }

@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api } from "../api/client";
+import { ApiError, api, humanizeError } from "../api/client";
 import type { Point, Snapshot } from "../api/types";
+import { useOnline } from "./useOnline";
 import { useSSE } from "./useSSE";
 
 export type MetricsRange = "1h" | "8h" | "24h" | "7d" | "30d";
 
-// Живой часовой ряд растёт с шагом 10 секунд; 720 точек — два часа подряд,
-// дальше старые точки прореживаются с начала.
-const maxLivePoints = 720;
+// Живой ряд пополняется замером на каждом SSE-событии. Окно ограничено часом
+// от последней точки, а не числом точек: период опроса настраивается от 2 до
+// 60 секунд, поэтому фиксированные 720 точек означали бы разные диапазоны
+// (от 24 минут до 12 часов) при подписи «1ч».
+const liveWindowMs = 60 * 60 * 1000;
 
 function pointFromSnapshot(snapshot: Snapshot): Point {
 	return {
@@ -23,17 +26,36 @@ function pointFromSnapshot(snapshot: Snapshot): Point {
 	};
 }
 
+// appendLivePoint дописывает замер, сохраняя окно в час и не дублируя точку,
+// которую сервер повторно присылает при переподписке.
+function appendLivePoint(prev: Point[], point: Point): Point[] {
+	const last = prev[prev.length - 1];
+	if (last !== undefined && last.at === point.at) {
+		return [...prev.slice(0, -1), point];
+	}
+	const lastAt = last === undefined ? Number.NaN : Date.parse(last.at);
+	const cutoff = Number.isFinite(lastAt)
+		? lastAt - liveWindowMs
+		: Date.now() - liveWindowMs;
+	const kept = prev.filter((item) => Date.parse(item.at) >= cutoff);
+
+	return [...kept, point];
+}
+
 export function useMetrics(): {
 	latest: Snapshot | null;
 	series: Point[];
 	range: MetricsRange;
 	setRange: (r: MetricsRange) => void;
 	offline: boolean;
+	error: string | null;
+	retry: () => void;
 } {
 	const [latest, setLatest] = useState<Snapshot | null>(null);
 	const [series, setSeries] = useState<Point[]>([]);
 	const [range, setRange] = useState<MetricsRange>("1h");
-	const [offline, setOffline] = useState(() => !navigator.onLine);
+	const [error, setError] = useState<string | null>(null);
+	const online = useOnline();
 	const requestGeneration = useRef(0);
 
 	const refetch = useCallback(async () => {
@@ -62,6 +84,21 @@ export function useMetrics(): {
 		if (now.status === "fulfilled") {
 			setLatest(now.value);
 		}
+		const failure: unknown =
+			now.status === "rejected"
+				? now.reason
+				: history.status === "rejected"
+					? history.reason
+					: undefined;
+		// no_data — штатное «замеров ещё нет», а не ошибка экрана.
+		if (
+			failure === undefined ||
+			(failure instanceof ApiError && failure.code === "no_data")
+		) {
+			setError(null);
+		} else {
+			setError(humanizeError(failure));
+		}
 	}, [range]);
 
 	useEffect(() => {
@@ -73,31 +110,29 @@ export function useMetrics(): {
 		void run();
 	}, [refetch]);
 
-	useEffect(() => {
-		const goOnline = () => setOffline(false);
-		const goOffline = () => setOffline(true);
-		window.addEventListener("online", goOnline);
-		window.addEventListener("offline", goOffline);
-		return () => {
-			window.removeEventListener("online", goOnline);
-			window.removeEventListener("offline", goOffline);
-		};
-	}, []);
-
 	// Поток — единственный источник «живых» обновлений: отдельного polling нет.
 	useSSE<Snapshot>("/api/stream/metrics", {
 		eventName: "metrics",
 		onMessage: (snapshot) => {
 			setLatest(snapshot);
+			setError(null);
 			if (range !== "1h") {
 				return;
 			}
-			setSeries((prev) =>
-				[...prev, pointFromSnapshot(snapshot)].slice(-maxLivePoints),
-			);
+			setSeries((prev) => appendLivePoint(prev, pointFromSnapshot(snapshot)));
 		},
 		onReconnect: refetch,
 	});
 
-	return { latest, series, range, setRange, offline };
+	return {
+		latest,
+		series,
+		range,
+		setRange,
+		offline: !online,
+		error,
+		retry: () => {
+			void refetch();
+		},
+	};
 }

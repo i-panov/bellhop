@@ -67,6 +67,9 @@ func applyEnvFileIfExists(path string) (bool, error) {
 		return false, err
 	}
 	if !info.Mode().IsRegular() || !trustedEnvFile(info) {
+		// Молчаливое игнорирование выглядело бы как «конфиг не применился».
+		fmt.Fprintf(os.Stderr, "bellhop: ignore env file %s: owner or permissions are not trusted\n", path)
+
 		return false, nil
 	}
 

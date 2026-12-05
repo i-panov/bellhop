@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"bellhop/internal/errs"
@@ -26,8 +27,10 @@ func (m *Manager) Authenticate(ctx context.Context, token string) (*Session, err
 	if !row.ExpiresAt.After(time.Now()) {
 		return nil, fmt.Errorf("%w: session of device %d is expired", errs.ErrUnauthorized, row.DeviceID)
 	}
+	// Активность устройства — метрика, а не условие входа: сбой записи не
+	// должен выглядеть для клиента как истёкшая сессия.
 	if err := m.store.TouchSession(ctx, hash); err != nil {
-		return nil, fmt.Errorf("touch session: %w", err)
+		slog.Default().Warn("touch session", "error", err)
 	}
 	session := &Session{DeviceID: row.DeviceID, DeviceName: row.DeviceName}
 	if row.StepUpUntil.Valid {

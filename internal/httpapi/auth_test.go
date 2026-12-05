@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +27,6 @@ type stubAuth struct {
 	ttl         time.Duration
 	lastToken   string
 	lastName    string
-	lastIP      string
 	loggedOut   string
 	revokedID   int64
 	renamedID   int64
@@ -45,10 +45,9 @@ func (stub *stubAuth) SessionTTL() time.Duration {
 }
 
 // Exchange запоминает аргументы и отдаёт фиктивную сессию.
-func (stub *stubAuth) Exchange(_ context.Context, token, name, ip string) (string, *auth.Session, error) {
+func (stub *stubAuth) Exchange(_ context.Context, token, name string) (string, *auth.Session, error) {
 	stub.lastToken = token
 	stub.lastName = name
-	stub.lastIP = ip
 	if stub.exchangeErr != nil {
 		return "", nil, stub.exchangeErr
 	}
@@ -167,7 +166,7 @@ func TestPairSetsSessionCookie(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse Set-Cookie %q: %v", rec.Header().Get("Set-Cookie"), err)
 	}
-	if cookie.Name != "bellhop_session" || cookie.Value != "session-token" {
+	if cookie.Name != "__Host-bellhop_session" || cookie.Value != "session-token" {
 		t.Errorf("cookie = %s=%s, want bellhop_session=session-token", cookie.Name, cookie.Value)
 	}
 	if !cookie.HttpOnly || !cookie.Secure || cookie.Path != "/" {
@@ -238,8 +237,8 @@ func TestPairRejectsBadJSON(t *testing.T) {
 	rec := doRequest(handler, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/pair",
 		strings.NewReader(`{"token"`)))
 
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d, want 422", rec.Code)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
 	}
 	if body := decodeJSON[errorCode](t, rec); body.Code != "bad_json" {
 		t.Errorf("code = %q, want bad_json", body.Code)
@@ -272,36 +271,55 @@ func TestPairRateLimited(t *testing.T) {
 	}
 }
 
-func TestPairUsesForwardedForWhenTrusted(t *testing.T) {
-	t.Parallel()
+// pairAttemptLimit повторяет лимит пейринга из internal/httpapi: тест
+// внешнего пакета не видит неэкспортированную константу, а контракт публичный.
+const pairAttemptLimit = 5
 
-	stub := &stubAuth{}
-	handler := newAuthServer(t, stub, true)
+// doPairAttempt делает одну попытку пейринга с заданными адресами.
+func doPairAttempt(t *testing.T, handler http.Handler, forward, remote string) int {
+	t.Helper()
+
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/pair",
 		strings.NewReader(`{"token":"pair-token"}`))
-	req.Header.Set("X-Forwarded-For", "198.51.100.7, 10.0.0.1")
-	if rec := doRequest(handler, req); rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
+	if forward != "" {
+		req.Header.Set("X-Forwarded-For", forward)
 	}
-	if stub.lastIP != "198.51.100.7" {
-		t.Errorf("Exchange ip = %q, want the first forwarded hop", stub.lastIP)
+	if remote != "" {
+		req.RemoteAddr = remote
+	}
+
+	return doRequest(handler, req).Code
+}
+
+func TestPairLimitsByForwardedForWhenTrusted(t *testing.T) {
+	t.Parallel()
+
+	handler := newAuthServer(t, &stubAuth{}, true)
+	for attempt := range pairAttemptLimit {
+		if code := doPairAttempt(t, handler, "198.51.100.7, 10.0.0.1", "192.0.2.10:4444"); code != http.StatusOK {
+			t.Fatalf("attempt %d status = %d, want 200", attempt, code)
+		}
+	}
+	if code := doPairAttempt(t, handler, "198.51.100.7", "192.0.2.10:4444"); code != http.StatusTooManyRequests {
+		t.Errorf("same forwarded ip status = %d, want 429", code)
+	}
+	if code := doPairAttempt(t, handler, "198.51.100.8", "192.0.2.10:4444"); code != http.StatusOK {
+		t.Errorf("other forwarded ip status = %d, want 200", code)
 	}
 }
 
 func TestPairIgnoresForwardedForByDefault(t *testing.T) {
 	t.Parallel()
 
-	stub := &stubAuth{}
-	handler := newAuthServer(t, stub, false)
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/pair",
-		strings.NewReader(`{"token":"pair-token"}`))
-	req.Header.Set("X-Forwarded-For", "198.51.100.7")
-	req.RemoteAddr = "192.0.2.10:4444"
-	if rec := doRequest(handler, req); rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
+	handler := newAuthServer(t, &stubAuth{}, false)
+	for attempt := range pairAttemptLimit {
+		forward := "198.51.100." + strconv.Itoa(attempt+1)
+		if code := doPairAttempt(t, handler, forward, "192.0.2.10:4444"); code != http.StatusOK {
+			t.Fatalf("attempt %d status = %d, want 200", attempt, code)
+		}
 	}
-	if stub.lastIP != "192.0.2.10" {
-		t.Errorf("Exchange ip = %q, want RemoteAddr without port", stub.lastIP)
+	if code := doPairAttempt(t, handler, "198.51.100.99", "192.0.2.10:4444"); code != http.StatusTooManyRequests {
+		t.Errorf("status = %d, want 429: forwarded-for must be ignored", code)
 	}
 }
 
@@ -327,7 +345,7 @@ func TestSessionWithCookieReturnsDevice(t *testing.T) {
 
 	handler := newAuthServer(t, &stubAuth{session: &auth.Session{DeviceID: 7, DeviceName: "Pixel"}}, false)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/session", http.NoBody)
-	req.AddCookie(&http.Cookie{Name: "bellhop_session", Value: "session-token"})
+	req.AddCookie(&http.Cookie{Name: "__Host-bellhop_session", Value: "session-token"})
 	rec := doRequest(handler, req)
 
 	if rec.Code != http.StatusOK {
@@ -350,7 +368,7 @@ func TestSessionRejectsUnknownSession(t *testing.T) {
 
 	handler := newAuthServer(t, &stubAuth{authErr: errs.ErrUnauthorized}, false)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/session", http.NoBody)
-	req.AddCookie(&http.Cookie{Name: "bellhop_session", Value: "revoked"})
+	req.AddCookie(&http.Cookie{Name: "__Host-bellhop_session", Value: "revoked"})
 	rec := doRequest(handler, req)
 
 	if rec.Code != http.StatusUnauthorized {
@@ -367,7 +385,7 @@ func TestLogoutClearsCookie(t *testing.T) {
 	stub := &stubAuth{session: &auth.Session{DeviceID: 7, DeviceName: "Pixel"}}
 	handler := newAuthServer(t, stub, false)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/session", http.NoBody)
-	req.AddCookie(&http.Cookie{Name: "bellhop_session", Value: "session-token"})
+	req.AddCookie(&http.Cookie{Name: "__Host-bellhop_session", Value: "session-token"})
 	rec := doRequest(handler, req)
 
 	if rec.Code != http.StatusNoContent {
@@ -432,7 +450,7 @@ func TestDevicesList(t *testing.T) {
 	}
 	handler := newAuthServer(t, stub, false)
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/devices", http.NoBody)
-	req.AddCookie(&http.Cookie{Name: "bellhop_session", Value: "session-token"})
+	req.AddCookie(&http.Cookie{Name: "__Host-bellhop_session", Value: "session-token"})
 	rec := doRequest(handler, req)
 
 	if rec.Code != http.StatusOK {
@@ -466,7 +484,7 @@ func TestRevokeDevice(t *testing.T) {
 
 	// Своё устройство отзывается без step-up: иначе потерянный доступ не закрыть.
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/devices/7", http.NoBody)
-	req.AddCookie(&http.Cookie{Name: "bellhop_session", Value: "session-token"})
+	req.AddCookie(&http.Cookie{Name: "__Host-bellhop_session", Value: "session-token"})
 	rec := doRequest(handler, req)
 
 	if rec.Code != http.StatusNoContent {
@@ -478,7 +496,7 @@ func TestRevokeDevice(t *testing.T) {
 
 	// Чужое устройство — опасное действие: без свежего passkey-ассерта отказ.
 	foreign := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/devices/42", http.NoBody)
-	foreign.AddCookie(&http.Cookie{Name: "bellhop_session", Value: "session-token"})
+	foreign.AddCookie(&http.Cookie{Name: "__Host-bellhop_session", Value: "session-token"})
 	if rec := doRequest(handler, foreign); rec.Code != http.StatusForbidden {
 		t.Errorf("DELETE /api/devices/42 status = %d, want 403", rec.Code)
 	}
@@ -487,7 +505,7 @@ func TestRevokeDevice(t *testing.T) {
 	}
 
 	bad := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/devices/abc", http.NoBody)
-	bad.AddCookie(&http.Cookie{Name: "bellhop_session", Value: "session-token"})
+	bad.AddCookie(&http.Cookie{Name: "__Host-bellhop_session", Value: "session-token"})
 	if rec := doRequest(handler, bad); rec.Code != http.StatusBadRequest {
 		t.Errorf("DELETE /api/devices/abc status = %d, want 400", rec.Code)
 	}

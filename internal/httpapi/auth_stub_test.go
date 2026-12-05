@@ -18,7 +18,7 @@ func (stubAuth) SessionTTL() time.Duration {
 }
 
 // Exchange отдаёт фиктивную сессию.
-func (stubAuth) Exchange(context.Context, string, string, string) (string, *auth.Session, error) {
+func (stubAuth) Exchange(context.Context, string, string) (string, *auth.Session, error) {
 	return "session-token", &auth.Session{DeviceID: 1, DeviceName: "stub"}, nil
 }
 

@@ -160,3 +160,26 @@ func TestSeriesRolluperSortsSamples(t *testing.T) {
 		t.Errorf("samples are not sorted by series: %+v", samples)
 	}
 }
+
+func TestSeriesRolluperUsesObservationTime(t *testing.T) {
+	t.Parallel()
+
+	rolluper := metrics.NewSeriesRolluper()
+	measured := time.Date(2026, time.January, 2, 3, 0, 30, 0, time.UTC)
+	// Наблюдение измерено в 3:00:30, а до свёртки дошло на тике 3:01:05:
+	// бакет должен строиться по времени измерения.
+	rolluper.Add(measured.Add(35*time.Second), []metrics.Observation{
+		{Series: "ping.1.1.1.1.loss", Value: 1, At: measured},
+	})
+
+	want := measured.Truncate(time.Minute).Unix()
+	closed := rolluper.FlushAll()
+	if len(closed) != 2 {
+		t.Fatalf("closed = %+v, want both tiers", closed)
+	}
+	for _, sample := range closed {
+		if sample.Ts != want {
+			t.Errorf("sample res=%d ts=%d, want %d", sample.Res, sample.Ts, want)
+		}
+	}
+}

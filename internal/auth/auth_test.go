@@ -41,7 +41,7 @@ func pairDevice(t *testing.T, mgr *Manager, name string) (string, *Session) {
 	if err != nil {
 		t.Fatalf("NewPairToken() error = %v", err)
 	}
-	sessionToken, session, err := mgr.Exchange(ctx, token, name, "10.0.0.2")
+	sessionToken, session, err := mgr.Exchange(ctx, token, name)
 	if err != nil {
 		t.Fatalf("Exchange() error = %v", err)
 	}
@@ -81,10 +81,10 @@ func TestPairTokenIsSingleUse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPairToken() error = %v", err)
 	}
-	if _, _, err := mgr.Exchange(ctx, token, "iPhone", "10.0.0.2"); err != nil {
+	if _, _, err := mgr.Exchange(ctx, token, "iPhone"); err != nil {
 		t.Fatalf("first Exchange() error = %v", err)
 	}
-	if _, _, err := mgr.Exchange(ctx, token, "iPhone", "10.0.0.2"); !errors.Is(err, errs.ErrUnauthorized) {
+	if _, _, err := mgr.Exchange(ctx, token, "iPhone"); !errors.Is(err, errs.ErrUnauthorized) {
 		t.Fatalf("second Exchange() error = %v, want errs.ErrUnauthorized", err)
 	}
 }
@@ -98,7 +98,7 @@ func TestExpiredPairTokenRejected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPairToken() error = %v", err)
 	}
-	if _, _, err := mgr.Exchange(ctx, token, "iPhone", "10.0.0.2"); !errors.Is(err, errs.ErrUnauthorized) {
+	if _, _, err := mgr.Exchange(ctx, token, "iPhone"); !errors.Is(err, errs.ErrUnauthorized) {
 		t.Fatalf("Exchange() error = %v, want errs.ErrUnauthorized", err)
 	}
 }
@@ -107,8 +107,44 @@ func TestExchangeRejectsEmptyToken(t *testing.T) {
 	t.Parallel()
 
 	mgr, _ := newTestManager(t, 10*time.Minute, testSessionTTL)
-	if _, _, err := mgr.Exchange(t.Context(), "", "iPhone", "10.0.0.2"); !errors.Is(err, errs.ErrInvalid) {
+	if _, _, err := mgr.Exchange(t.Context(), "", "iPhone"); !errors.Is(err, errs.ErrInvalid) {
 		t.Fatalf("Exchange(\"\") error = %v, want errs.ErrInvalid", err)
+	}
+}
+
+func TestExchangeSummarizesBrowserUA(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct{ name, ua, want string }{
+		{
+			name: "chrome linux",
+			ua:   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+			want: "Chrome · Linux",
+		},
+		{
+			name: "safari ios",
+			ua:   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+			want: "Safari · iOS",
+		},
+		{
+			name: "edge windows",
+			ua:   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0",
+			want: "Edge · Windows",
+		},
+		{name: "curl", ua: "curl/8.5.0", want: "curl"},
+		{name: "custom name", ua: "Pixel 8", want: "Pixel 8"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			mgr, _ := newTestManager(t, 10*time.Minute, testSessionTTL)
+			_, session := pairDevice(t, mgr, tt.ua)
+			if session.DeviceName != tt.want {
+				t.Errorf("DeviceName = %q, want %q", session.DeviceName, tt.want)
+			}
+		})
 	}
 }
 
@@ -277,10 +313,10 @@ func TestAuthFailuresDoNotLeakRawTokens(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPairToken() error = %v", err)
 	}
-	if _, _, err := mgr.Exchange(ctx, token, "iPhone", "10.0.0.2"); err != nil {
+	if _, _, err := mgr.Exchange(ctx, token, "iPhone"); err != nil {
 		t.Fatalf("Exchange() error = %v", err)
 	}
-	_, _, err = mgr.Exchange(ctx, token, "iPhone", "10.0.0.2")
+	_, _, err = mgr.Exchange(ctx, token, "iPhone")
 	if err == nil {
 		t.Fatal("reused Exchange() error = nil, want rejection")
 	}

@@ -68,7 +68,7 @@ async function renderPair() {
 async function pairAndPrompt() {
 	expect(
 		await screen.findByRole("heading", {
-			name: "Добавить Face ID для входа без QR?",
+			name: "Добавить passkey для входа без QR?",
 		}),
 	).toBeInTheDocument();
 }

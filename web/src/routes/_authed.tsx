@@ -10,11 +10,12 @@ import { ApiError, humanizeError } from "../api/client";
 import { getSession } from "../api/session";
 import { Shell } from "../components/Shell";
 import { LiveProvider } from "../hooks/useLiveEvents";
+import { useOnline } from "../hooks/useOnline";
 
 export const Route = createFileRoute("/_authed")({
 	beforeLoad: async ({ location }) => {
 		try {
-			return { session: await getSession() };
+			await getSession();
 		} catch (error) {
 			if (error instanceof ApiError && error.status === 401) {
 				// TanStack Router распознаёт редирект по объекту, а не по Error.
@@ -41,6 +42,7 @@ export const Route = createFileRoute("/_authed")({
 
 function AuthedError({ error, reset }: ErrorComponentProps) {
 	const router = useRouter();
+	const online = useOnline();
 
 	function retry() {
 		reset();
@@ -48,17 +50,19 @@ function AuthedError({ error, reset }: ErrorComponentProps) {
 	}
 
 	return (
-		<div className="mx-auto mt-16 max-w-sm space-y-4 text-center">
-			<p role="alert" className="text-sm text-rose-400">
-				{humanizeError(error)}
-			</p>
-			<button
-				type="button"
-				onClick={retry}
-				className="w-full rounded-lg bg-emerald-600 px-4 py-2 font-medium"
-			>
-				Повторить
-			</button>
-		</div>
+		<Shell>
+			<div className="mx-auto mt-16 max-w-sm space-y-4 text-center">
+				<p role="alert" className="text-sm text-rose-400">
+					{online ? humanizeError(error) : "Нет сети — проверьте подключение"}
+				</p>
+				<button
+					type="button"
+					onClick={retry}
+					className="w-full rounded-lg bg-emerald-600 px-4 py-2 font-medium"
+				>
+					Повторить
+				</button>
+			</div>
+		</Shell>
 	);
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 
 	_ "modernc.org/sqlite" // драйвер без cgo
@@ -98,6 +99,13 @@ var schemaStatements = []string{
 		key TEXT PRIMARY KEY,
 		value TEXT NOT NULL
 	)`,
+	`CREATE TABLE IF NOT EXISTS webauthn_challenges (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL,
+		expires_at INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS webauthn_challenges_by_expiry
+		ON webauthn_challenges(expires_at)`,
 	`CREATE TABLE IF NOT EXISTS metric_samples (
 		res INTEGER NOT NULL,
 		ts INTEGER NOT NULL,
@@ -126,6 +134,11 @@ var schemaStatements = []string{
 	) WITHOUT ROWID`,
 }
 
+// schemaVersion — текущая версия схемы в PRAGMA user_version. Изменение схемы
+// поднимает версию и добавляет отдельный шаг миграции: CREATE TABLE IF NOT EXISTS
+// сам по себе не умеет добавлять колонки в существующие таблицы.
+const schemaVersion = 2
+
 // Open открывает базу по абсолютному пути path и применяет миграции.
 // Относительный путь отклоняется с errs.ErrInvalid.
 func Open(ctx context.Context, path string) (*Store, error) {
@@ -136,7 +149,8 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	// отключении питания — для метрик это верный компромисс.
 	dsn := (&url.URL{Scheme: "file", Path: path}).String() +
 		"?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)" +
-		"&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+		"&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)" +
+		"&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -151,6 +165,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err := st.migrate(ctx); err != nil {
 		return nil, errors.Join(err, st.Close())
 	}
+	if err := secureDatabaseFiles(path); err != nil {
+		return nil, errors.Join(err, st.Close())
+	}
 	return st, nil
 }
 
@@ -159,12 +176,61 @@ func (st *Store) Close() error {
 	return st.db.Close()
 }
 
-// migrate создаёт отсутствующие таблицы и индексы.
+// migrate применяет схему и фиксирует её версию: существующие таблицы
+// создаются IF NOT EXISTS, поэтому база прошлой версии обновляется на месте.
 func (st *Store) migrate(ctx context.Context) error {
+	version, err := st.schemaVersionOf(ctx)
+	if err != nil {
+		return err
+	}
+	if version > schemaVersion {
+		return fmt.Errorf("database schema version %d is newer than supported %d", version, schemaVersion)
+	}
+	if version == schemaVersion {
+		return nil
+	}
+	tx, err := st.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin migrate tx: %w", err)
+	}
+	// Откат уже зафиксированной транзакции возвращает sql.ErrTxDone.
+	defer func() {
+		//nolint:errcheck,gosec // откат завершённой транзакции не влияет на данные
+		tx.Rollback()
+	}()
 	for i, statement := range schemaStatements {
-		if _, err := st.db.ExecContext(ctx, statement); err != nil {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("migrate statement %d: %w", i, err)
 		}
 	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return fmt.Errorf("set schema version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit migrate: %w", err)
+	}
+
+	return nil
+}
+
+// schemaVersionOf читает версию схемы из заголовка базы.
+func (st *Store) schemaVersionOf(ctx context.Context) (int, error) {
+	var version int
+	if err := st.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return 0, fmt.Errorf("read schema version: %w", err)
+	}
+
+	return version, nil
+}
+
+// secureDatabaseFiles приводит файлы SQLite к 0600: каталог данных мог быть
+// предсоздан с широкими правами, а в базе лежат сессии, passkey и ключи push.
+func secureDatabaseFiles(path string) error {
+	for _, name := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(name, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("secure database file %q: %w", name, err)
+		}
+	}
+
 	return nil
 }

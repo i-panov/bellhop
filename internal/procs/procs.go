@@ -37,11 +37,13 @@ const (
 	percentScale = 100
 	// cpuRound — во сколько раз округляется доля CPU (до десятых).
 	cpuRound = 10
-	// statUtimeIndex и statStimeIndex — индексы utime и stime среди полей
-	// /proc/<pid>/stat после comm: comm может содержать пробелы и скобки,
-	// поэтому поля считаются от последней закрывающей скобки.
-	statUtimeIndex = 11
-	statStimeIndex = 12
+	// Индексы utime/stime и cutime/cstime среди полей /proc/<pid>/stat после
+	// comm: comm может содержать пробелы и скобки, поэтому поля считаются от
+	// последней закрывающей скобки.
+	statUtimeIndex  = 11
+	statStimeIndex  = 12
+	statCutimeIndex = 13
+	statCstimeIndex = 14
 )
 
 // Ошибки разбора строк procfs; в рабочей системе они означают, что формат
@@ -120,7 +122,9 @@ func NewReader(root string) *Reader {
 // читает procfs, остальные ждут и получают тот же свежий результат.
 func (rd *Reader) Read(ctx context.Context) (List, error) {
 	generation := rd.generation.Load()
-	rd.mu.Lock()
+	if err := rd.lock(ctx); err != nil {
+		return List{}, err
+	}
 	defer rd.mu.Unlock()
 
 	if err := ctx.Err(); err != nil {
@@ -137,6 +141,27 @@ func (rd *Reader) Read(ctx context.Context) (List, error) {
 	return list, err
 }
 
+// lock берёт мьютекс с уважением к отмене: sync.Mutex сам не отменяется, а
+// запрос не должен висеть в очереди за чужим срезом.
+func (rd *Reader) lock(ctx context.Context) error {
+	acquired := make(chan struct{})
+	go func() {
+		rd.mu.Lock()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		return nil
+	case <-ctx.Done():
+		// Дожидаемся захвата и сразу отпускаем: мьютекс не должен остаться
+		// заблокированным горутиной, которая уже никому не нужна.
+		<-acquired
+		rd.mu.Unlock()
+
+		return fmt.Errorf("read processes: %w", ctx.Err())
+	}
+}
+
 // collect делает два среза procfs с выдержкой pause и считает долю CPU по
 // приросту тиков.
 func (rd *Reader) collect(ctx context.Context) (List, error) {
@@ -148,7 +173,7 @@ func (rd *Reader) collect(ctx context.Context) (List, error) {
 	if err != nil {
 		return List{}, err
 	}
-	ticks, err := readTicks(root)
+	ticks, err := readTicks(ctx, root)
 	if err != nil {
 		return List{}, err
 	}
@@ -166,7 +191,10 @@ func (rd *Reader) collect(ctx context.Context) (List, error) {
 	if after > before {
 		totalDelta = after - before
 	}
-	entries := collectEntries(root, ticks, totalDelta)
+	entries, err := collectEntries(ctx, root, ticks, totalDelta)
+	if err != nil {
+		return List{}, err
+	}
 
 	return List{
 		GeneratedAt: time.Now(),
@@ -177,9 +205,12 @@ func (rd *Reader) collect(ctx context.Context) (List, error) {
 
 // collectEntries собирает второй срез по списку PID первого. Процессы,
 // появившиеся во время выдержки, пропускаются: прироста тиков для них нет.
-func collectEntries(root string, first map[int]uint64, totalDelta uint64) []Entry {
+func collectEntries(ctx context.Context, root string, first map[int]uint64, totalDelta uint64) ([]Entry, error) {
 	entries := make([]Entry, 0, len(first))
 	for pid, tick := range first {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("read processes: %w", err)
+		}
 		entry, ok := readEntry(root, pid, tick, totalDelta)
 		if !ok {
 			continue
@@ -187,7 +218,7 @@ func collectEntries(root string, first map[int]uint64, totalDelta uint64) []Entr
 		entries = append(entries, entry)
 	}
 
-	return entries
+	return entries, nil
 }
 
 // readEntry читает второй срез одного процесса. ok = false означает, что
@@ -249,16 +280,20 @@ func parseStat(data []byte) (statSample, error) {
 	if len(fields) <= statStimeIndex {
 		return statSample{}, errShortStat
 	}
-	utime, err := strconv.ParseUint(fields[statUtimeIndex], 10, 64)
-	if err != nil {
-		return statSample{}, fmt.Errorf("parse utime: %w", err)
-	}
-	stime, err := strconv.ParseUint(fields[statStimeIndex], 10, 64)
-	if err != nil {
-		return statSample{}, fmt.Errorf("parse stime: %w", err)
+	// В настоящем /proc/<pid>/stat есть и cutime/cstime — время завершившихся
+	// детей: без него TopCPU не видит форкающие процессы. Синтетические
+	// фикстуры могут быть короче, поэтому суммируем доступные поля.
+	last := min(len(fields)-1, statCstimeIndex)
+	ticks := uint64(0)
+	for index := statUtimeIndex; index <= last; index++ {
+		value, err := strconv.ParseUint(fields[index], 10, 64)
+		if err != nil {
+			return statSample{}, fmt.Errorf("parse stat field %d: %w", index, err)
+		}
+		ticks += value
 	}
 
-	return statSample{state: fields[0], ticks: utime + stime}, nil
+	return statSample{state: fields[0], ticks: ticks}, nil
 }
 
 // readComm читает короткое имя процесса.
@@ -272,13 +307,16 @@ func readComm(path string) (string, error) {
 }
 
 // readTicks собирает utime+stime каждого процесса перед выдержкой.
-func readTicks(root string) (map[int]uint64, error) {
+func readTicks(ctx context.Context, root string) (map[int]uint64, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil, fmt.Errorf("read procfs %s: %w", root, err)
 	}
 	ticks := make(map[int]uint64, len(entries))
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("read processes: %w", err)
+		}
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 0 {
 			continue

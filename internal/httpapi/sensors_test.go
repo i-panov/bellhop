@@ -101,7 +101,7 @@ func sensorSnapshotCollector(t *testing.T) *metrics.Sensors {
 		switch {
 		case name == "vcgencmd":
 			return []byte("throttled=0x0\n"), nil
-		case len(args) == 2:
+		case name == "smartctl":
 			return []byte("Temperature: 38 Celsius\n"), nil
 		default:
 			return nil, errUnexpectedCommand

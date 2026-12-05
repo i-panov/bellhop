@@ -17,7 +17,7 @@ func TestRenameDevice(t *testing.T) {
 
 	st := storetest.Open(t, filepath.Join(t.TempDir(), "devices.db"))
 	ctx := t.Context()
-	id, err := st.CreateDevice(ctx, "iPhone", "10.0.0.2")
+	id, err := st.CreateDevice(ctx, "iPhone")
 	if err != nil {
 		t.Fatalf("CreateDevice() error = %v", err)
 	}
@@ -53,15 +53,15 @@ func TestRevokeOthersKeepsCurrentAndCascadesChildren(t *testing.T) {
 	st := storetest.Open(t, filepath.Join(t.TempDir(), "devices.db"))
 	ctx := t.Context()
 	now := time.Now()
-	keep, err := st.CreateDevice(ctx, "Pixel", "10.0.0.1")
+	keep, err := st.CreateDevice(ctx, "Pixel")
 	if err != nil {
 		t.Fatalf("CreateDevice(keep) error = %v", err)
 	}
-	phone, err := st.CreateDevice(ctx, "iPhone", "10.0.0.2")
+	phone, err := st.CreateDevice(ctx, "iPhone")
 	if err != nil {
 		t.Fatalf("CreateDevice(phone) error = %v", err)
 	}
-	laptop, err := st.CreateDevice(ctx, "Laptop", "10.0.0.3")
+	laptop, err := st.CreateDevice(ctx, "Laptop")
 	if err != nil {
 		t.Fatalf("CreateDevice(laptop) error = %v", err)
 	}
@@ -150,11 +150,11 @@ func TestRevokeOthersIsIdempotent(t *testing.T) {
 
 	st := storetest.Open(t, filepath.Join(t.TempDir(), "devices.db"))
 	ctx := t.Context()
-	keep, err := st.CreateDevice(ctx, "Pixel", "10.0.0.1")
+	keep, err := st.CreateDevice(ctx, "Pixel")
 	if err != nil {
 		t.Fatalf("CreateDevice(keep) error = %v", err)
 	}
-	if _, err := st.CreateDevice(ctx, "iPhone", "10.0.0.2"); err != nil {
+	if _, err := st.CreateDevice(ctx, "iPhone"); err != nil {
 		t.Fatalf("CreateDevice(phone) error = %v", err)
 	}
 

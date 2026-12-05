@@ -134,7 +134,9 @@ export function useSettingsScreen(): SettingsScreen {
 		try {
 			await settingsApi.logout();
 			invalidateSession();
-			await navigate({ to: "/pair", replace: true });
+			// На /login есть вход по passkey и ссылка на пейринг; /pair без
+			// токена вёл бы в тупик.
+			await navigate({ to: "/login", replace: true });
 		} catch (cause) {
 			setLogoutError(humanizeError(cause));
 			setLogoutOpen(false);

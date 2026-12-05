@@ -39,8 +39,9 @@ const knownErrors = new Map<string, string>([
 	["no_data", "Данных пока нет"],
 	["no_log", "Лог не найден"],
 	["docker_action", "Docker: действие не удалось"],
-	["docker_logs", "Docker: действие не удалось"],
-	["docker_container", "Docker: действие не удалось"],
+	["docker_unavailable", "Docker недоступен"],
+	["docker_logs", "Docker: не удалось прочитать журнал"],
+	["docker_container", "Docker: контейнер не найден"],
 	["bad_action", "Неизвестное действие"],
 	["already_running", "Скрипт уже выполняется"],
 	["script_running", "Скрипт выполняется — сначала остановите его"],
@@ -86,6 +87,22 @@ function messageForStatus(status: number): string | undefined {
 
 // humanizeError — единая точка перевода ошибок API на язык интерфейса.
 export function humanizeError(error: unknown): string {
+	// WebAuthn-церемонии реджектят DOMException: отмена промпта — не сбой сервера.
+	if (typeof DOMException !== "undefined" && error instanceof DOMException) {
+		switch (error.name) {
+			case "NotAllowedError":
+			case "AbortError":
+				return "Подтверждение отменено";
+			case "InvalidStateError":
+				return "Этот passkey уже зарегистрирован на устройстве";
+			case "NotSupportedError":
+				return "Passkey не поддерживаются на этом устройстве";
+			case "SecurityError":
+				return "Passkey доступны только по HTTPS на домене";
+			default:
+				return genericErrorMessage;
+		}
+	}
 	if (!(error instanceof ApiError)) {
 		return genericErrorMessage;
 	}

@@ -98,7 +98,7 @@ function DeviceSection({
 			</p>
 			<p className="text-xs text-slate-500">
 				Выход удалит сессию на сервере; чтобы вернуться, понадобится новый
-				QR-код.
+				QR-код или passkey на этом устройстве.
 			</p>
 			{error === null ? null : (
 				<p role="alert" className="text-sm text-rose-400">
@@ -385,7 +385,7 @@ export function SettingsView({
 			<ConfirmDialog
 				open={logoutDialog.open}
 				title="Выйти с этого устройства?"
-				description="Сессия будет удалена на сервере. Для возврата понадобится новый QR-код."
+				description="Сессия будет удалена на сервере. Для возврата понадобится новый QR-код или passkey на этом устройстве."
 				confirmLabel="Выйти"
 				tone="danger"
 				busy={logoutDialog.busy}

@@ -41,9 +41,10 @@ export const scriptsApi = {
 	runById: (runId: number) => api.get<Run>(`/api/runs/${runId}`),
 	// Снимок активных запусков: в простое бэкенд отдаёт пустой массив.
 	activeRuns: () => api.get<ActiveRun[]>("/api/runs/active"),
-	// Хвост журнала: бэкенд отдаёт text/plain, а не JSON-конверт.
-	log: (runId: number) =>
-		api.get<string>(`/api/runs/${runId}/log`, {
+	// Хвост журнала: бэкенд отдаёт text/plain, а не JSON-конверт. tail
+	// ограничивает ответ последними строками (2000), а не всем файлом до 10 МиБ.
+	log: (runId: number, tail = 2000) =>
+		api.get<string>(`/api/runs/${runId}/log?tail=${tail}`, {
 			headers: { Accept: "text/plain" },
 		}),
 };

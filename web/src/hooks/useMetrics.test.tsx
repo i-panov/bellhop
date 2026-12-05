@@ -2,58 +2,11 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Point, Snapshot } from "../api/types";
+import { FakeEventSource } from "../test/fakeEventSource";
 import { useMetrics } from "./useMetrics";
 
-type Listener = (event: Event) => void;
-
-class FakeEventSource {
-	static readonly CONNECTING = 0;
-	static readonly OPEN = 1;
-	static readonly CLOSED = 2;
-	static instances: FakeEventSource[] = [];
-
-	readonly url: string;
-	readyState: number = FakeEventSource.CONNECTING;
-	closed = false;
-	onopen: ((event: Event) => void) | null = null;
-	onerror: ((event: Event) => void) | null = null;
-	onmessage: ((event: MessageEvent) => void) | null = null;
-	private readonly listeners = new Map<string, Set<Listener>>();
-
-	constructor(url: string) {
-		this.url = url;
-		FakeEventSource.instances.push(this);
-	}
-
-	close() {
-		this.closed = true;
-		this.readyState = FakeEventSource.CLOSED;
-	}
-
-	addEventListener(type: string, listener: Listener) {
-		const bucket = this.listeners.get(type) ?? new Set<Listener>();
-		bucket.add(listener);
-		this.listeners.set(type, bucket);
-	}
-
-	removeEventListener(type: string, listener: Listener) {
-		this.listeners.get(type)?.delete(listener);
-	}
-
-	emit(type: string, data: unknown) {
-		const event = new MessageEvent(type, { data: JSON.stringify(data) });
-		for (const listener of this.listeners.get(type) ?? []) {
-			listener(event);
-		}
-	}
-}
-
 function firstSource(): FakeEventSource {
-	const source = FakeEventSource.instances[0];
-	if (source === undefined) {
-		throw new Error("EventSource was not created");
-	}
-	return source;
+	return FakeEventSource.first();
 }
 
 function jsonResponse(body: unknown) {
@@ -153,7 +106,7 @@ function resetHidden() {
 
 describe("useMetrics", () => {
 	afterEach(() => {
-		FakeEventSource.instances = [];
+		FakeEventSource.reset();
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
 		resetHidden();

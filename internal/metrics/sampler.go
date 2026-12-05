@@ -76,10 +76,15 @@ const (
 	thermalRoot = "/sys/class/thermal"
 	// sampleInterval — период опроса по умолчанию.
 	sampleInterval = 5 * time.Second
-	// ringCapacity — час при периоде 5 с плюс текущий замер.
-	ringCapacity = 721
+	// ringCapacity — час при минимальном допустимом периоде 2 с плюс текущий
+	// замер: период настраивается из UI, фиксированные 721 слот давали бы
+	// «живой час» только при 5 с.
+	ringCapacity = 1801
 	// batchBuffer — ёмкость канала записи истории: одна пачка в очереди.
 	batchBuffer = 1
+	// writeTimeout — бюджет записи пачки истории. Не зависит от периода опроса:
+	// при интервале 2 с он был бы меньше busy_timeout SQLite (5 с).
+	writeTimeout = 10 * time.Second
 )
 
 // NewSampler создаёт сэмплер с периодом 5 секунд, кольцом на час и набором
@@ -104,7 +109,7 @@ func (smp *Sampler) Collect(ctx context.Context) Snapshot {
 	snap.CPU = smp.readCPU()
 	snap.Load1, snap.Load5, snap.Load15 = readLoadAvg()
 	smp.fillMemory(&snap)
-	snap.TempC = ReadTempC(smp.Thermal)
+	snap.TempC, snap.TempOK = ReadTempC(smp.Thermal)
 	smp.fillDisk(&snap)
 	snap.UptimeSec = readUptime()
 	if smp.Rolluper != nil {
@@ -250,7 +255,7 @@ func (smp *Sampler) writeSamples(ctx context.Context, samples []Sample) {
 	if len(samples) == 0 || smp.Store == nil {
 		return
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), smp.interval())
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), max(smp.interval(), writeTimeout))
 	defer cancel()
 	duplicates, err := smp.Store.InsertSamples(writeCtx, samples)
 	if err != nil {
@@ -306,7 +311,7 @@ func (smp *Sampler) writeSeries(ctx context.Context, samples []SeriesSample) {
 	if len(samples) == 0 || smp.SeriesStore == nil {
 		return
 	}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), smp.interval())
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), max(smp.interval(), writeTimeout))
 	defer cancel()
 	duplicates, err := smp.SeriesStore.InsertSeries(writeCtx, samples)
 	if err != nil {
@@ -331,7 +336,9 @@ func (smp *Sampler) collectSeries(ctx context.Context, now time.Time) {
 	if smp.Sensors == nil {
 		return
 	}
-	if samples := smp.SeriesRolluper.Add(now, smp.Sensors.Tick(now)); len(samples) > 0 {
+	// Датчики собираются в своей горутине (RunFast): здесь только быстрый
+	// обмен буфером, без statfs и обхода sysfs.
+	if samples := smp.SeriesRolluper.Add(now, smp.Sensors.DrainCollected()); len(samples) > 0 {
 		smp.enqueueSeries(ctx, samples)
 	}
 }

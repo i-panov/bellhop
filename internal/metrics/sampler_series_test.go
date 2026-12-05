@@ -66,7 +66,17 @@ func TestSamplerCollectSeriesWritesBothTiers(t *testing.T) {
 	sampler, store := seriesSampler(t)
 	start := time.Date(2026, time.January, 2, 3, 0, 0, 0, time.UTC)
 
+	// Датчики в проде собирает RunFast; тест наполняет его буфер вручную.
+	stash := func(at time.Time) {
+		t.Helper()
+		observations := sampler.Sensors.Tick(at)
+		sampler.Sensors.mu.Lock()
+		sampler.Sensors.collected = append(sampler.Sensors.collected, observations...)
+		sampler.Sensors.mu.Unlock()
+	}
+	stash(start)
 	sampler.collectSeries(t.Context(), start)
+	stash(start.Add(time.Minute))
 	sampler.collectSeries(t.Context(), start.Add(time.Minute))
 	sampler.Stop(t.Context())
 

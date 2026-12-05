@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -31,10 +32,11 @@ const (
 	defaultCancelWait = 5 * time.Second
 	// replayLineLimit — сколько строк лога отдаётся при повторной подписке.
 	replayLineLimit = 200
-	// replayMaxBytes — окно чтения хвоста лога с конца файла: логи и так
-	// ограничены BELLHOP_RUN_LOG_MAX, а больше мегабайта на переподключение
-	// не нужно.
+	// replayMaxBytes — окно чтения хвоста лога с конца файла: лог и так
+	// ограничен BELLHOP_RUN_LOG_MAX (10 МиБ по умолчанию), больше не нужно.
 	replayMaxBytes int64 = 10 << 20
+	// maxLogTail — предел строк, которые можно запросить параметром tail.
+	maxLogTail = 5000
 	// topicRunPrefix — префикс темы запуска; сама тема — "run:<id>".
 	topicRunPrefix = "run:"
 	// eventLine и eventDone — имена событий SSE запуска.
@@ -382,10 +384,11 @@ func (srv *Server) startRun(w http.ResponseWriter, r *http.Request, script scrip
 		return
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	startedAt := time.Now().UTC()
 	srv.runs.active[script.ID] = activeRunEntry{
 		runID:      runID,
 		scriptName: script.Name,
-		startedAt:  time.Now().UTC(),
+		startedAt:  startedAt,
 	}
 	srv.runs.cancels[runID] = cancel
 	srv.runs.done[runID] = make(chan struct{})
@@ -395,7 +398,7 @@ func (srv *Server) startRun(w http.ResponseWriter, r *http.Request, script scrip
 	// устройства гарантированно увидит started раньше finished, даже если
 	// исполнитель падает сразу.
 	srv.publishRunStarted(script.ID, script.Name, runID)
-	go srv.executeRun(runCtx, cancel, runID, script)
+	go srv.executeRun(runCtx, cancel, runID, script, startedAt)
 	srv.writeJSON(w, http.StatusAccepted, runStartedBody{RunID: runID})
 }
 
@@ -404,8 +407,18 @@ func (srv *Server) startRun(w http.ResponseWriter, r *http.Request, script scrip
 // авторитетный done публикуется последним и дублируется каналом завершения
 // запуска: поток перечитывает итог из базы (см. streamRun).
 //
+// Путь файла лога сохраняется в базе до старта процесса: журнал доступен
+// через GET /api/runs/{id}/log во время выполнения, а стартовая уборка не
+// удаляет файл, если процесс упадёт до FinishRun.
+//
 //nolint:gocritic // Script передаётся по значению по контракту API.
-func (srv *Server) executeRun(ctx context.Context, cancel context.CancelFunc, runID int64, script scripts.Script) {
+func (srv *Server) executeRun(
+	ctx context.Context,
+	cancel context.CancelFunc,
+	runID int64,
+	script scripts.Script,
+	startedAt time.Time,
+) {
 	defer cancel()
 	defer srv.runs.finish(script.ID, runID)
 
@@ -433,6 +446,7 @@ func (srv *Server) executeRun(ctx context.Context, cancel context.CancelFunc, ru
 			ScriptID:   script.ID,
 			Status:     scripts.StatusFailed,
 			ExitCode:   -1,
+			StartedAt:  startedAt,
 			FinishedAt: time.Now().UTC(),
 		}
 		srv.finishRun(ctx, runID, &failed)
@@ -443,8 +457,10 @@ func (srv *Server) executeRun(ctx context.Context, cancel context.CancelFunc, ru
 		}
 	}()
 
-	run, err := srv.deps.Runner.Run(ctx, script, func(line string) {
+	run, err := srv.deps.Runner.RunWithLogPath(ctx, script, func(line string) {
 		srv.deps.Broker.PublishTopic(topic, Event{ID: nextID(), Name: eventLine, Data: lineBody{Line: line}})
+	}, func(logPath string) {
+		srv.storeRunLogPath(ctx, runID, logPath)
 	})
 	if err != nil {
 		srv.deps.Logger.Warn("run not started", "run", runID, "script_id", script.ID, "error", err)
@@ -456,6 +472,14 @@ func (srv *Server) executeRun(ctx context.Context, cancel context.CancelFunc, ru
 	srv.publishRunFinished(script.ID, script.Name, runID, run.Status, run.ExitCode)
 	finishedSent = true
 	srv.notifyRunFinished(&script, &run)
+}
+
+// storeRunLogPath сохраняет путь файла лога и не мешает запуску при сбое:
+// журнал останется доступен только после завершения, как раньше.
+func (srv *Server) storeRunLogPath(ctx context.Context, runID int64, logPath string) {
+	if err := srv.deps.Store.SetRunLogPath(context.WithoutCancel(ctx), runID, logPath); err != nil {
+		srv.deps.Logger.Warn("store run log path", "run", runID, "error", err)
+	}
 }
 
 // notifyRunFinished ставит уведомление о завершении запуска, если скрипт его
@@ -607,11 +631,15 @@ func (srv *Server) handleRunCancel(w http.ResponseWriter, r *http.Request) {
 	cancel()
 	timedOut := false
 	if done != nil {
+		timer := time.NewTimer(srv.cancelWait)
 		select {
 		case <-done:
-		case <-time.After(srv.cancelWait):
+			timer.Stop()
+		case <-timer.C:
 			timedOut = true
 		case <-r.Context().Done():
+			timer.Stop()
+
 			return
 		}
 	}
@@ -658,6 +686,24 @@ func (srv *Server) handleRunLog(w http.ResponseWriter, r *http.Request) {
 	}
 	if !logPathInDir(srv.deps.Runner.LogDir(), run.LogPath) {
 		srv.writeError(w, http.StatusNotFound, "no_log", "log file is missing")
+
+		return
+	}
+	tail, tailOK := parseLogTail(r.URL.Query().Get("tail"))
+	if !tailOK {
+		srv.writeError(w, http.StatusBadRequest, "bad_tail", "tail must be a positive number")
+
+		return
+	}
+	if tail > 0 {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		for _, line := range tailLines(run.LogPath, srv.deps.Runner.LogDir(), tail) {
+			if _, writeErr := io.WriteString(w, line+"\n"); writeErr != nil {
+				srv.deps.Logger.Warn("write run log", "run", id, "error", writeErr)
+
+				return
+			}
+		}
 
 		return
 	}
@@ -811,10 +857,28 @@ func tailLines(path, dir string, limit int) []string {
 		return nil
 	}
 	size := info.Size()
-	start := max(size-replayMaxBytes, 0)
-	data := make([]byte, size-start)
-	if _, err := file.ReadAt(data, start); err != nil && !errors.Is(err, io.EOF) {
-		return nil
+	// Читаем с конца блоками: для последних строк обычно хватает 64 КиБ,
+	// окно расширяется только если строк в нём меньше нужного.
+	window := int64(64 << 10)
+	var (
+		data  []byte
+		start int64
+	)
+	for {
+		if window > size {
+			window = size
+		}
+		start = size - window
+		data = make([]byte, window)
+		if _, err := file.ReadAt(data, start); err != nil && !errors.Is(err, io.EOF) {
+			return nil
+		}
+		// Первая строка окна может быть обрезана, поэтому считаем только
+		// переводы строк.
+		if start == 0 || bytes.Count(data, []byte("\n")) >= limit || window >= replayMaxBytes {
+			break
+		}
+		window *= 2
 	}
 	lines := strings.Split(string(data), "\n")
 	if start > 0 && len(lines) > 0 {
@@ -924,6 +988,20 @@ func parseScriptFilter(raw string) (int64, bool) {
 	}
 
 	return id, true
+}
+
+// parseLogTail разбирает tail: пусто означает весь файл, положительное число
+// зажимается в maxLogTail.
+func parseLogTail(raw string) (int, bool) {
+	if raw == "" {
+		return 0, true
+	}
+	tail, err := strconv.Atoi(raw)
+	if err != nil || tail <= 0 {
+		return 0, false
+	}
+
+	return min(tail, maxLogTail), true
 }
 
 // parseRunLimit разбирает limit и зажимает его в диапазон 1..200.

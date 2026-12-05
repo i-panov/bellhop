@@ -212,13 +212,14 @@ func TestRunPairWithEnvFile(t *testing.T) {
 	content := strings.Join([]string{
 		"BELLHOP_PUBLIC_URL=http://127.0.0.1:8080",
 		"BELLHOP_DATA_DIR=" + dataDir,
+		"BELLHOP_SCRIPT_ROOTS=" + filepath.Join(dir, "scripts"),
 		"",
 	}, "\n")
 	if err := os.WriteFile(envPath, []byte(content), 0o600); err != nil {
 		t.Fatalf("write env file: %v", err)
 	}
 
-	unsetEnv(t, "BELLHOP_PUBLIC_URL", "BELLHOP_DATA_DIR")
+	unsetEnv(t, "BELLHOP_PUBLIC_URL", "BELLHOP_DATA_DIR", "BELLHOP_SCRIPT_ROOTS")
 
 	var buf bytes.Buffer
 	if err := run(context.Background(), []string{"pair", "--env-file", envPath}, &buf); err != nil {

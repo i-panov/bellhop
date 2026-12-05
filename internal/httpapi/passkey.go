@@ -190,7 +190,7 @@ func (srv *Server) handleStepUpFinish(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	cookie, err := r.Cookie(sessionCookieName)
+	cookie, err := r.Cookie(srv.cookieName())
 	if err != nil || cookie.Value == "" {
 		srv.writeError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 

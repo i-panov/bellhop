@@ -63,6 +63,20 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration | nul
 		.then((registration) => {
 			activeRegistration = registration;
 			watchForUpdates(registration);
+			// Новый воркер мог установиться до загрузки страницы: updatefound
+			// уже не придёт, а баннер обновиться должен.
+			if (
+				registration.waiting !== null &&
+				navigator.serviceWorker.controller !== null
+			) {
+				window.dispatchEvent(new Event(UPDATE_AVAILABLE_EVENT));
+			}
+			// Долгоживущая установленная PWA иначе не узнает о новой версии.
+			document.addEventListener("visibilitychange", () => {
+				if (!document.hidden) {
+					void registration.update();
+				}
+			});
 			navigator.serviceWorker.addEventListener(
 				"controllerchange",
 				onControllerChange,

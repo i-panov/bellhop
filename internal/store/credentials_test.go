@@ -4,7 +4,6 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"bellhop/internal/errs"
 	"bellhop/internal/store"
@@ -23,7 +22,7 @@ func TestCredentialLifecycle(t *testing.T) {
 
 	st := openStore(t)
 	ctx := t.Context()
-	deviceID, err := st.CreateDevice(ctx, "iPhone", "10.0.0.2")
+	deviceID, err := st.CreateDevice(ctx, "iPhone")
 	if err != nil {
 		t.Fatalf("CreateDevice() error = %v", err)
 	}
@@ -110,40 +109,5 @@ func TestSettingsLifecycle(t *testing.T) {
 	}
 	if err := st.DeleteSetting(ctx, "webauthn_challenge:1"); err != nil {
 		t.Errorf("second DeleteSetting() error = %v, want nil", err)
-	}
-}
-
-func TestDeleteExpiredSettings(t *testing.T) {
-	t.Parallel()
-
-	st := openStore(t)
-	ctx := t.Context()
-	now := time.Now()
-
-	settings := map[string]string{
-		"webauthn_challenge:1": `{"expires":"` + now.Add(-time.Minute).Format(time.RFC3339Nano) + `"}`,
-		"webauthn_login:2":     `{"expires":"` + now.Add(time.Hour).Format(time.RFC3339Nano) + `"}`,
-		"other":                "plain value",
-	}
-	for key, value := range settings {
-		if err := st.SetSetting(ctx, key, value); err != nil {
-			t.Fatalf("SetSetting(%q) error = %v", key, err)
-		}
-	}
-
-	removed, err := st.DeleteExpiredSettings(ctx, now)
-	if err != nil {
-		t.Fatalf("DeleteExpiredSettings() error = %v", err)
-	}
-	if removed != 1 {
-		t.Errorf("removed = %d, want 1", removed)
-	}
-	if _, found, err := st.Setting(ctx, "webauthn_challenge:1"); err != nil || found {
-		t.Errorf("expired setting still present: found %v, error %v", found, err)
-	}
-	for _, key := range []string{"webauthn_login:2", "other"} {
-		if _, found, err := st.Setting(ctx, key); err != nil || !found {
-			t.Errorf("setting %q removed: found %v, error %v", key, found, err)
-		}
 	}
 }

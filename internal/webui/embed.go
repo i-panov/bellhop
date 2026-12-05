@@ -32,6 +32,12 @@ const (
 	cacheImmutable = "public, max-age=31536000, immutable"
 	// cacheNoCache — заголовок для index.html, service worker и манифеста.
 	cacheNoCache = "no-cache"
+	// contentSecurityPolicy — SPA не грузит ничего со стороны; inline-стили
+	// нужны Tailwind и uPlot, inline-скриптов в сборке нет.
+	contentSecurityPolicy = "default-src 'self'; script-src 'self'; " +
+		"style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; " +
+		"connect-src 'self'; object-src 'none'; base-uri 'none'; " +
+		"form-action 'self'; frame-ancestors 'none'"
 )
 
 //go:embed all:dist
@@ -62,6 +68,9 @@ func newHandler(fsys fs.FS) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
 
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")

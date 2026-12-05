@@ -71,16 +71,74 @@ func hashToken(token string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// deviceName превращает User-Agent в имя устройства: пустое значение
-// заменяется на "device", слишком длинное обрезается до 64 рун.
+// deviceName превращает User-Agent в имя устройства. Для браузерных строк
+// берётся компактное «Chrome · Linux»: полный UA нечитаем в списке устройств.
+// Неузнанное значение (например, «Pixel 8» из CLI) сохраняется как есть,
+// слишком длинное — обрезается до 64 рун.
 func deviceName(userAgent string) string {
-	runes := []rune(strings.TrimSpace(userAgent))
-	if len(runes) == 0 {
+	trimmed := strings.TrimSpace(userAgent)
+	if trimmed == "" {
 		return defaultDeviceName
 	}
+	if name := summarizeUserAgent(trimmed); name != "" {
+		return name
+	}
+	runes := []rune(trimmed)
 	if len(runes) > maxDeviceNameRunes {
 		runes = runes[:maxDeviceNameRunes]
 	}
 
 	return string(runes)
+}
+
+// summarizeUserAgent выделяет браузер и ОС из типовой строки User-Agent.
+// Пустая строка означает, что строка не похожа на UA браузера или утилиты.
+func summarizeUserAgent(ua string) string {
+	browser := ""
+	switch {
+	case strings.Contains(ua, "Edg/"):
+		browser = "Edge"
+	case strings.Contains(ua, "OPR/"):
+		browser = "Opera"
+	case strings.Contains(ua, "FxiOS/"):
+		browser = "Firefox"
+	case strings.Contains(ua, "Firefox/"):
+		browser = "Firefox"
+	case strings.Contains(ua, "CriOS/"):
+		browser = "Chrome"
+	case strings.Contains(ua, "Chrome/"):
+		browser = "Chrome"
+	case strings.Contains(ua, "Safari/"):
+		browser = "Safari"
+	case strings.Contains(ua, "curl/"):
+		browser = "curl"
+	case strings.Contains(ua, "Wget/"):
+		browser = "Wget"
+	}
+	if browser == "" && !strings.Contains(ua, "Mozilla/") {
+		return ""
+	}
+	osName := ""
+	switch {
+	case strings.Contains(ua, "Android"):
+		osName = "Android"
+	case strings.Contains(ua, "iPhone"), strings.Contains(ua, "iPad"), strings.Contains(ua, "iPod"):
+		osName = "iOS"
+	case strings.Contains(ua, "Windows"):
+		osName = "Windows"
+	case strings.Contains(ua, "CrOS"):
+		osName = "ChromeOS"
+	case strings.Contains(ua, "Macintosh"), strings.Contains(ua, "Mac OS X"):
+		osName = "macOS"
+	case strings.Contains(ua, "Linux"):
+		osName = "Linux"
+	}
+	switch {
+	case browser != "" && osName != "":
+		return browser + " · " + osName
+	case browser != "":
+		return browser
+	default:
+		return osName
+	}
 }

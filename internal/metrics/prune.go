@@ -12,14 +12,18 @@ type TierRetention struct {
 	Retention time.Duration
 }
 
-// SamplePruner удаляет агрегаты разрешения res старше before.
+// SamplePruner удаляет агрегаты разрешения res старше before и сообщает время
+// самой свежей точки (0 — данных нет).
 type SamplePruner interface {
 	PruneSamples(ctx context.Context, res, before int64) (int64, error)
+	NewestSampleTs(ctx context.Context, res int64) (int64, error)
 }
 
-// SeriesPruner удаляет агрегаты серий разрешения res старше before.
+// SeriesPruner удаляет агрегаты серий разрешения res старше before и сообщает
+// время самой свежей точки (0 — данных нет).
 type SeriesPruner interface {
 	PruneSeries(ctx context.Context, res int, before int64) (int64, error)
+	NewestSeriesTs(ctx context.Context, res int) (int64, error)
 }
 
 const (
@@ -35,12 +39,17 @@ const (
 // pruneFunc удаляет агрегаты одного разрешения старше before.
 type pruneFunc func(ctx context.Context, res, before int64) (int64, error)
 
+// newestFunc возвращает время самой свежей точки разрешения (0 — данных нет).
+type newestFunc func(ctx context.Context, res int64) (int64, error)
+
 // PruneLoop чистит устаревшие агрегаты метрик хоста сразу и далее раз в сутки
 // до отмены ctx. Ошибки базы не останавливают цикл: следующая попытка будет
 // через сутки.
 func PruneLoop(ctx context.Context, pruner SamplePruner, tiers []TierRetention, logger *slog.Logger) {
 	pruneLoop(ctx, func(ctx context.Context, res, before int64) (int64, error) {
 		return pruner.PruneSamples(ctx, res, before)
+	}, func(ctx context.Context, res int64) (int64, error) {
+		return pruner.NewestSampleTs(ctx, res)
 	}, tiers, "metric_samples", logger)
 }
 
@@ -50,11 +59,20 @@ func PruneLoop(ctx context.Context, pruner SamplePruner, tiers []TierRetention, 
 func PruneSeriesLoop(ctx context.Context, pruner SeriesPruner, tiers []TierRetention, logger *slog.Logger) {
 	pruneLoop(ctx, func(ctx context.Context, res, before int64) (int64, error) {
 		return pruner.PruneSeries(ctx, int(res), before)
+	}, func(ctx context.Context, res int64) (int64, error) {
+		return pruner.NewestSeriesTs(ctx, int(res))
 	}, tiers, "series_samples", logger)
 }
 
 // pruneLoop — общий цикл чистки: сразу при старте и далее раз в сутки.
-func pruneLoop(ctx context.Context, prune pruneFunc, tiers []TierRetention, table string, logger *slog.Logger) {
+func pruneLoop(
+	ctx context.Context,
+	prune pruneFunc,
+	newest newestFunc,
+	tiers []TierRetention,
+	table string,
+	logger *slog.Logger,
+) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -62,13 +80,13 @@ func pruneLoop(ctx context.Context, prune pruneFunc, tiers []TierRetention, tabl
 	defer ticker.Stop()
 
 	last := make(map[int64]int64, len(tiers))
-	pruneTiersWith(ctx, prune, tiers, last, time.Now(), table, logger)
+	pruneTiersWith(ctx, prune, newest, tiers, last, time.Now(), table, logger)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			pruneTiersWith(ctx, prune, tiers, last, now, table, logger)
+			pruneTiersWith(ctx, prune, newest, tiers, last, now, table, logger)
 		}
 	}
 }
@@ -77,7 +95,7 @@ func pruneLoop(ctx context.Context, prune pruneFunc, tiers []TierRetention, tabl
 func pruneTiers(ctx context.Context, pruner SamplePruner, tiers []TierRetention, last map[int64]int64, now time.Time, logger *slog.Logger) {
 	pruneTiersWith(ctx, func(ctx context.Context, res, before int64) (int64, error) {
 		return pruner.PruneSamples(ctx, res, before)
-	}, tiers, last, now, "metric_samples", logger)
+	}, pruner.NewestSampleTs, tiers, last, now, "metric_samples", logger)
 }
 
 // pruneTiersWith удаляет устаревшие агрегаты каждого разрешения. Сбой одного
@@ -88,13 +106,13 @@ func pruneTiers(ctx context.Context, pruner SamplePruner, tiers []TierRetention,
 func pruneTiersWith(
 	ctx context.Context,
 	prune pruneFunc,
+	newest newestFunc,
 	tiers []TierRetention,
 	last map[int64]int64,
 	now time.Time,
 	table string,
 	logger *slog.Logger,
 ) {
-
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -102,7 +120,15 @@ func pruneTiersWith(
 		if ctx.Err() != nil {
 			return
 		}
-		before := now.Add(-tier.Retention).Unix()
+		// Якорь — последняя сохранённая точка: сбитые часы на старте (до NTP)
+		// иначе сдвинули бы границу и стёрли свежую историю.
+		anchor := now
+		if newestTs, err := newest(ctx, tier.Res); err != nil {
+			logger.Warn("newest sample", "table", table, "res", tier.Res, "error", err)
+		} else if newestTs > 0 {
+			anchor = time.Unix(newestTs, 0)
+		}
+		before := anchor.Add(-tier.Retention).Unix()
 		if previous, ok := last[tier.Res]; ok && before > previous+pruneGuardSeconds {
 			logger.Warn("skip samples prune: clock stepped forward",
 				"table", table, "res", tier.Res, "before", before, "previous", previous)

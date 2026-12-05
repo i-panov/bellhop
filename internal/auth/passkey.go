@@ -215,7 +215,7 @@ func (m *Manager) BeginPasskeyRegistration(ctx context.Context, sess *Session) (
 	if err != nil {
 		return nil, "", err
 	}
-	if err := m.store.SetSetting(ctx, challengePrefix+deviceKey(sess.DeviceID), value); err != nil {
+	if err := m.store.SaveChallenge(ctx, challengePrefix+deviceKey(sess.DeviceID), value, session.Expires); err != nil {
 		return nil, "", fmt.Errorf("store registration challenge: %w", err)
 	}
 
@@ -272,7 +272,7 @@ func (m *Manager) BeginPasskeyLogin(ctx context.Context) (*protocol.CredentialAs
 	if err != nil {
 		return nil, "", err
 	}
-	if err := m.store.SetSetting(ctx, loginChallengePrefix+challengeID, value); err != nil {
+	if err := m.store.SaveChallenge(ctx, loginChallengePrefix+challengeID, value, session.Expires); err != nil {
 		return nil, "", fmt.Errorf("store login challenge: %w", err)
 	}
 
@@ -363,15 +363,12 @@ func (m *Manager) credentialUser(ctx context.Context, deviceID int64) (User, sto
 // consumeChallenge читает и сразу удаляет церемонию: повторный finish
 // невозможен, а истёкшая или чужая challengeID даёт ErrBadCredential.
 func (m *Manager) consumeChallenge(ctx context.Context, key, challengeID string) (webauthn.SessionData, error) {
-	value, found, err := m.store.Setting(ctx, key)
+	value, found, err := m.store.TakeChallenge(ctx, key)
 	if err != nil {
 		return webauthn.SessionData{}, fmt.Errorf("read challenge: %w", err)
 	}
 	if !found {
 		return webauthn.SessionData{}, fmt.Errorf("%w: challenge is unknown or already used", ErrBadCredential)
-	}
-	if err := m.store.DeleteSetting(ctx, key); err != nil {
-		return webauthn.SessionData{}, fmt.Errorf("delete challenge: %w", err)
 	}
 	var record challengeRecord
 	if err := json.Unmarshal([]byte(value), &record); err != nil {

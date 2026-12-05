@@ -16,6 +16,17 @@ const (
 	maxTimeoutSec = 24 * 60 * 60
 )
 
+// ValidationError — ошибка проверки записи скрипта. Сообщение предназначено
+// пользователю интерфейса (HTTP-слой отдаёт его в detail), поэтому текст
+// русский и не содержит служебного префикса errs.ErrInvalid.
+type ValidationError struct{ Message string }
+
+// Error возвращает текст для интерфейса.
+func (e *ValidationError) Error() string { return e.Message }
+
+// Unwrap сохраняет errors.Is(err, errs.ErrInvalid) для HTTP-слоя.
+func (e *ValidationError) Unwrap() error { return errs.ErrInvalid }
+
 // Registry проверяет и нормализует записи скриптов.
 type Registry struct {
 	roots []string
@@ -50,7 +61,7 @@ func (r *Registry) Validate(in Script) (Script, error) { //nolint:gocritic // Sc
 	out := in
 	out.Name = strings.TrimSpace(in.Name)
 	if out.Name == "" {
-		return Script{}, fmt.Errorf("%w: script name is required", errs.ErrInvalid)
+		return Script{}, &ValidationError{Message: "Укажите имя"}
 	}
 
 	switch in.Kind {
@@ -63,10 +74,10 @@ func (r *Registry) Validate(in Script) (Script, error) { //nolint:gocritic // Sc
 		out.Path = path
 	case KindInline:
 		if strings.TrimSpace(in.Inline) == "" {
-			return Script{}, fmt.Errorf("%w: inline command is required", errs.ErrInvalid)
+			return Script{}, &ValidationError{Message: "Укажите команду"}
 		}
 	default:
-		return Script{}, fmt.Errorf("%w: unknown script kind %q", errs.ErrInvalid, in.Kind)
+		return Script{}, &ValidationError{Message: fmt.Sprintf("Неизвестный тип скрипта %q", in.Kind)}
 	}
 
 	timeout, err := normalizeTimeout(in.TimeoutSec)
@@ -96,15 +107,16 @@ func (r *Registry) Validate(in Script) (Script, error) { //nolint:gocritic // Sc
 // normalizePath проверяет, что путь абсолютен и лежит внутри одного из корней.
 func (r *Registry) normalizePath(raw string) (string, error) {
 	if strings.ContainsRune(raw, 0) {
-		return "", fmt.Errorf("%w: script path must not contain NUL", errs.ErrInvalid)
+		return "", &ValidationError{Message: "Путь не должен содержать нулевой байт"}
 	}
 
 	if !filepath.IsAbs(raw) {
-		return "", fmt.Errorf("%w: script path %q must be absolute", errs.ErrInvalid, raw)
+		return "", &ValidationError{Message: fmt.Sprintf("Путь %q должен быть абсолютным", raw)}
 	}
 
 	if len(r.roots) == 0 {
-		return "", fmt.Errorf("%w: script path %q: no script roots configured", errs.ErrInvalid, raw)
+		return "", &ValidationError{Message: fmt.Sprintf(
+			"Путь %q: не настроены корни скриптов (BELLHOP_SCRIPT_ROOTS)", raw)}
 	}
 
 	path := filepath.Clean(raw)
@@ -116,7 +128,8 @@ func (r *Registry) normalizePath(raw string) (string, error) {
 		}
 
 		if rel == "." {
-			return "", fmt.Errorf("%w: script path %q must be inside a root, not the root itself", errs.ErrInvalid, raw)
+			return "", &ValidationError{Message: fmt.Sprintf(
+				"Путь %q должен быть внутри корня, а не совпадать с ним", raw)}
 		}
 
 		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -126,7 +139,7 @@ func (r *Registry) normalizePath(raw string) (string, error) {
 		return path, nil
 	}
 
-	return "", fmt.Errorf("%w: script path %q is outside script roots", errs.ErrInvalid, raw)
+	return "", &ValidationError{Message: fmt.Sprintf("Путь %q вне разрешённых корней скриптов", raw)}
 }
 
 // normalizeTimeout подставляет значение по умолчанию и ограничивает верхнюю границу.
@@ -136,7 +149,7 @@ func normalizeTimeout(sec int) (int, error) {
 	}
 
 	if sec > maxTimeoutSec {
-		return 0, fmt.Errorf("%w: timeout %ds exceeds %ds", errs.ErrInvalid, sec, maxTimeoutSec)
+		return 0, &ValidationError{Message: fmt.Sprintf("Таймаут %d с превышает предел %d с", sec, maxTimeoutSec)}
 	}
 
 	return sec, nil
@@ -148,7 +161,7 @@ func normalizeArgs(args []string) ([]string, error) {
 	cloned := slices.Clone(args)
 	for _, arg := range cloned {
 		if strings.ContainsRune(arg, 0) {
-			return nil, fmt.Errorf("%w: script arguments must not contain NUL", errs.ErrInvalid)
+			return nil, &ValidationError{Message: "Аргументы не должны содержать нулевой байт"}
 		}
 	}
 
@@ -162,15 +175,15 @@ func normalizeWorkdir(raw string) (string, error) {
 	}
 
 	if strings.ContainsRune(raw, 0) {
-		return "", fmt.Errorf("%w: workdir must not contain NUL", errs.ErrInvalid)
+		return "", &ValidationError{Message: "Рабочая папка не должна содержать нулевой байт"}
 	}
 
 	if !filepath.IsAbs(raw) {
-		return "", fmt.Errorf("%w: workdir %q must be absolute", errs.ErrInvalid, raw)
+		return "", &ValidationError{Message: fmt.Sprintf("Рабочая папка %q должна быть абсолютной", raw)}
 	}
 
 	if slices.Contains(strings.Split(raw, string(filepath.Separator)), "..") {
-		return "", fmt.Errorf("%w: workdir %q must not contain parent directory segments", errs.ErrInvalid, raw)
+		return "", &ValidationError{Message: fmt.Sprintf("Рабочая папка %q не должна содержать «..»", raw)}
 	}
 
 	return filepath.Clean(raw), nil

@@ -208,10 +208,10 @@ describe("scripts list", () => {
 			name: runningLabelPattern,
 		});
 		expect(activeLink).toHaveAttribute("href", "/runs/7");
-		expect(screen.getByRole("link", { name: "Открыть лог" })).toHaveAttribute(
-			"href",
-			"/runs/7",
-		);
+		expect(activeLink).toHaveAttribute("title", "Открыть журнал запуска");
+		expect(
+			screen.queryByRole("link", { name: "Открыть лог" }),
+		).not.toBeInTheDocument();
 		expect(
 			screen.queryByRole("button", { name: "Запустить" }),
 		).not.toBeInTheDocument();

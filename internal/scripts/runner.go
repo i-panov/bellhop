@@ -129,6 +129,29 @@ func (r *Runner) LogDir() string {
 // и кодом -1, чтобы вызывающий код мог сразу сохранить запись о запуске.
 // Поток вывода передаётся в onLine целиком, даже когда лог уже обрезан.
 func (r *Runner) Run(ctx context.Context, script Script, onLine func(string)) (Run, error) { //nolint:gocritic // контракт: Script по значению.
+	return r.run(ctx, script, onLine, nil)
+}
+
+// RunWithLogPath — вариант Run, который дополнительно сообщает путь файла
+// лога сразу после его создания. HTTP-слой сохраняет путь в базе до старта
+// процесса: журнал доступен во время выполнения, а файл не считается
+// осиротевшим, если сервис упадёт до завершения запуска.
+func (r *Runner) RunWithLogPath(
+	ctx context.Context,
+	script Script,
+	onLine func(string),
+	onLogPath func(string),
+) (Run, error) {
+	return r.run(ctx, script, onLine, onLogPath)
+}
+
+// run — общая реализация Run и RunWithLogPath.
+func (r *Runner) run(
+	ctx context.Context,
+	script Script,
+	onLine func(string),
+	onLogPath func(string),
+) (Run, error) { //nolint:gocritic // контракт: Script по значению.
 	if err := r.acquire(script.ID); err != nil {
 		return failedRun(&Run{ScriptID: script.ID, StartedAt: time.Now().UTC()}), err
 	}
@@ -143,6 +166,9 @@ func (r *Runner) Run(ctx context.Context, script Script, onLine func(string)) (R
 	}
 
 	run.LogPath = logPath
+	if onLogPath != nil {
+		onLogPath(logPath)
+	}
 
 	defer logFile.Close() //nolint:errcheck // ошибка закрытия файла лога не влияет на итог запуска.
 
@@ -242,12 +268,16 @@ func (sink *logSink) writeLine(line string) {
 		return
 	}
 
-	if sink.written >= sink.limit {
+	text := line + "\n"
+	// Строка пишется целиком или не пишется вовсе: лог не должен превышать
+	// LogMax даже на одну длинную строку (раньше переполнение было возможно).
+	if sink.written+int64(len(text)) > sink.limit {
 		sink.markTruncated()
+
 		return
 	}
 
-	count, err := io.WriteString(sink.writer, line+"\n")
+	count, err := io.WriteString(sink.writer, text)
 	sink.written += int64(count)
 
 	if err != nil {

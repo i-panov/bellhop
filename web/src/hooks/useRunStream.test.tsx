@@ -72,7 +72,7 @@ function stubRunApi() {
 		if (url === "/api/runs/7") {
 			return jsonResponse(currentRun);
 		}
-		if (url === "/api/runs/7/log") {
+		if (url.startsWith("/api/runs/7/log")) {
 			if (tailText === null) {
 				return jsonResponse({ code: "no_log", message: "no log" }, 404);
 			}
@@ -83,8 +83,8 @@ function stubRunApi() {
 }
 
 function countLogCalls(fetchMock: ReturnType<typeof stubRunApi>): number {
-	return fetchMock.mock.calls.filter(
-		([input]) => requestUrl(input) === "/api/runs/7/log",
+	return fetchMock.mock.calls.filter(([input]) =>
+		requestUrl(input).startsWith("/api/runs/7/log"),
 	).length;
 }
 
@@ -117,8 +117,8 @@ describe("useRunStream", () => {
 			expect(FakeEventSource.instances.at(-1)?.closed).toBe(true),
 		);
 
-		const logCall = fetchMock.mock.calls.find(
-			([input]) => requestUrl(input) === "/api/runs/7/log",
+		const logCall = fetchMock.mock.calls.find(([input]) =>
+			requestUrl(input).startsWith("/api/runs/7/log"),
 		);
 		expect(logCall).toBeDefined();
 		const headers = new Headers(logCall?.[1]?.headers);

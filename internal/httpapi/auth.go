@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"math"
 	"net"
@@ -23,7 +22,7 @@ type Authenticator interface {
 	// SessionTTL — срок жизни сессии для MaxAge cookie.
 	SessionTTL() time.Duration
 	// Exchange обменивает токен пейринга на токен сессии.
-	Exchange(ctx context.Context, token, name, ip string) (string, *auth.Session, error)
+	Exchange(ctx context.Context, token, name string) (string, *auth.Session, error)
 	// Authenticate проверяет токен сессии.
 	Authenticate(ctx context.Context, token string) (*auth.Session, error)
 	// Logout удаляет сессию.
@@ -92,8 +91,13 @@ type revokeOthersBody struct {
 const ctxKeySession ctxKey = iota
 
 const (
-	// sessionCookieName — имя cookie сессии.
-	sessionCookieName = "bellhop_session"
+	// sessionCookieName — имя cookie сессии в secure-режиме. Префикс __Host-
+	// требует Secure, Path=/ и отсутствие Domain: браузер гарантирует, что
+	// cookie не подменит другой хост или поддомен.
+	sessionCookieName = "__Host-bellhop_session"
+	// localSessionCookieName — имя в LocalMode: __Host- по plain HTTP браузер
+	// отвергает, поэтому демонстрация на loopback использует обычное имя.
+	localSessionCookieName = "bellhop_session"
 	// pairAttempts — сколько попыток пейринга разрешено за окно.
 	pairAttempts = 5
 	// pairRateWindow — длина окна лимита попыток пейринга.
@@ -153,6 +157,15 @@ func (lim *attemptLimiter) prune(now time.Time) {
 	}
 }
 
+// cookieName возвращает имя cookie сессии для текущего режима.
+func (srv *Server) cookieName() string {
+	if srv.deps.LocalMode {
+		return localSessionCookieName
+	}
+
+	return sessionCookieName
+}
+
 // handlePair обменивает токен пейринга на cookie сессии.
 func (srv *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	ip := srv.clientIP(r)
@@ -161,12 +174,10 @@ func (srv *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body pairRequest
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPairBody))
-	if err := decoder.Decode(&body); err != nil {
-		srv.writeError(w, http.StatusUnprocessableEntity, "bad_json", "invalid body")
+	if !srv.decodeJSON(w, r, &body, maxPairBody) {
 		return
 	}
-	token, session, err := srv.deps.Auth.Exchange(r.Context(), body.Token, r.UserAgent(), ip)
+	token, session, err := srv.deps.Auth.Exchange(r.Context(), body.Token, r.UserAgent())
 	if err != nil {
 		if !errors.Is(err, errs.ErrUnauthorized) && !errors.Is(err, errs.ErrInvalid) {
 			srv.deps.Logger.Error("pair", "error", err)
@@ -191,7 +202,7 @@ func (srv *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 
 // handleLogout удаляет сессию и гасит cookie.
 func (srv *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie(sessionCookieName); err == nil && cookie.Value != "" {
+	if cookie, err := r.Cookie(srv.cookieName()); err == nil && cookie.Value != "" {
 		if err := srv.deps.Auth.Logout(r.Context(), cookie.Value); err != nil {
 			srv.deps.Logger.Error("logout", "error", err)
 			srv.writeError(w, http.StatusInternalServerError, "internal", "internal error")
@@ -301,7 +312,7 @@ func (srv *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
 // сессию в контекст запроса для обработчика.
 func (srv *Server) requireSession(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cookie, err := r.Cookie(sessionCookieName)
+		cookie, err := r.Cookie(srv.cookieName())
 		if err != nil || cookie.Value == "" {
 			srv.writeError(w, http.StatusUnauthorized, "unauthorized", "unauthorized")
 			return
@@ -323,7 +334,7 @@ func (srv *Server) requireSession(next http.HandlerFunc) http.HandlerFunc {
 // сохранил бы такую cookie и вход был бы сломан.
 func (srv *Server) sessionCookie(value string) *http.Cookie {
 	cookie := &http.Cookie{ //nolint:gosec // G124: Secure снимается ниже осознанно, только в LocalMode.
-		Name:     sessionCookieName,
+		Name:     srv.cookieName(),
 		Value:    value,
 		Path:     "/",
 		MaxAge:   cookieMaxAge(srv.deps.Auth.SessionTTL()),
@@ -341,7 +352,7 @@ func (srv *Server) sessionCookie(value string) *http.Cookie {
 // clearSessionCookie гасит cookie сессии с теми же атрибутами, что и выдача.
 func (srv *Server) clearSessionCookie() *http.Cookie {
 	cookie := &http.Cookie{ //nolint:gosec // G124: Secure снимается ниже осознанно, только в LocalMode.
-		Name:     sessionCookieName,
+		Name:     srv.cookieName(),
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
@@ -373,6 +384,20 @@ func (srv *Server) clientIP(r *http.Request) string {
 	}
 
 	return host
+}
+
+// sessionAlive перепроверяет cookie сессии для долгоживущего потока:
+// requireSession срабатывает только при подключении.
+func (srv *Server) sessionAlive(r *http.Request) bool {
+	cookie, err := r.Cookie(srv.cookieName())
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	if _, err := srv.deps.Auth.Authenticate(r.Context(), cookie.Value); err != nil {
+		return false
+	}
+
+	return true
 }
 
 // sessionFrom достаёт сессию, положенную requireSession. Без неё вернётся

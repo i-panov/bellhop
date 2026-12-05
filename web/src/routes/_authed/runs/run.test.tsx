@@ -57,7 +57,7 @@ describe("run page", () => {
 			if (url === "/api/runs/7" && init?.method !== "POST") {
 				return jsonResponse(currentRun);
 			}
-			if (url === "/api/runs/7/log") {
+			if (url.startsWith("/api/runs/7/log")) {
 				return textResponse("alpha\nbeta\n");
 			}
 			return jsonResponse({ code: "not_found", message: "not found" }, 404);
@@ -110,7 +110,7 @@ describe("run page", () => {
 			if (url === "/api/runs/7" && init?.method !== "POST") {
 				return jsonResponse(currentRun);
 			}
-			if (url === "/api/runs/7/log") {
+			if (url.startsWith("/api/runs/7/log")) {
 				return textResponse("alpha\n");
 			}
 			if (url === "/api/runs/active") {

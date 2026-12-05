@@ -215,7 +215,11 @@ function RunView({ runId }: { runId: number }) {
 										? "—"
 										: formatDuration(run.startedAt, run.finishedAt)
 								}`
-							: "выполняется…"}
+							: `идёт ${
+									run === null
+										? "—"
+										: formatDuration(run.startedAt, new Date().toISOString())
+								}`}
 					</span>
 				</div>
 				<pre

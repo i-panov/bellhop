@@ -17,9 +17,11 @@ type Snapshot struct {
 	SwapTotal uint64    `json:"swapTotal"`
 	SwapUsed  uint64    `json:"swapUsed"`
 	TempC     float64   `json:"tempC"`
-	DiskUsed  uint64    `json:"diskUsed"`
-	DiskTotal uint64    `json:"diskTotal"`
-	UptimeSec float64   `json:"uptimeSec"`
+	// TempOK — датчик найден; false означает «нет данных», а не 0 °C.
+	TempOK    bool    `json:"tempOk"`
+	DiskUsed  uint64  `json:"diskUsed"`
+	DiskTotal uint64  `json:"diskTotal"`
+	UptimeSec float64 `json:"uptimeSec"`
 }
 
 // Ring хранит последние замеры в фиксированном буфере. Он безопасен для

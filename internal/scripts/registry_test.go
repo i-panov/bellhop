@@ -24,6 +24,21 @@ func assertInvalid(t *testing.T, err error) {
 	}
 }
 
+func TestValidateErrorIsUserFacing(t *testing.T) {
+	t.Parallel()
+
+	registry := scripts.NewRegistry([]string{"/srv/scripts"})
+	_, err := registry.Validate(scripts.Script{
+		Name: "  ", Kind: scripts.KindInline, Inline: "true",
+	})
+	if !errors.Is(err, errs.ErrInvalid) {
+		t.Fatalf("Validate() error = %v, want ErrInvalid", err)
+	}
+	if err.Error() != "Укажите имя" {
+		t.Errorf("Validate() message = %q, want the Russian user-facing text", err)
+	}
+}
+
 func TestRegistryValidatePath(t *testing.T) {
 	t.Parallel()
 

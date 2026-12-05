@@ -53,7 +53,7 @@ func pairTestDevice(t *testing.T, mgr *auth.Manager, name string) (string, *auth
 	if err != nil {
 		t.Fatalf("NewPairToken() error = %v", err)
 	}
-	sessionToken, session, err := mgr.Exchange(t.Context(), token, name, "10.0.0.1")
+	sessionToken, session, err := mgr.Exchange(t.Context(), token, name)
 	if err != nil {
 		t.Fatalf("Exchange() error = %v", err)
 	}

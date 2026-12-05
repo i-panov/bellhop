@@ -30,6 +30,9 @@ export type SSEOptions<T> = {
 };
 
 const defaultHiddenDebounceMs = 10_000;
+// Пауза перед повтором после фатального ответа: EventSource в состоянии
+// CLOSED не переподключается сам, а мгновенный цикл только нагрузил бы сервер.
+const reconnectDelayMs = 3_000;
 
 // Битое сообщение пропускаем: поток не должен ронять экран.
 function parseSSEData<T>(event: MessageEvent): T | undefined {
@@ -48,6 +51,7 @@ function parseSSEData<T>(event: MessageEvent): T | undefined {
 // Скрытие закрывает соединение (никакого трафика и пробуждений радио) после
 // короткого дебаунса, возврат — переподключает и зовёт onReconnect для
 // догоняющей загрузки.
+// eslint-disable-next-line max-lines-per-function -- состояние потока и его переподключение живут в одном хуке.
 export function useSSE<T>(
 	url: string,
 	options: SSEOptions<T>,
@@ -67,6 +71,7 @@ export function useSSE<T>(
 		optionsRef.current = options;
 	});
 
+	// eslint-disable-next-line max-lines-per-function -- жизненный цикл EventSource, переподключение и догоняющая загрузка неразделимы.
 	useEffect(() => {
 		let source: EventSource | null = null;
 		let hideTimer: ReturnType<typeof setTimeout> | undefined;
@@ -108,7 +113,20 @@ export function useSSE<T>(
 			optionsRef.current.events?.[event.type]?.(data);
 		};
 
+		let retryTimer: ReturnType<typeof setTimeout> | undefined;
+		// needsCatchUp — соединение было потеряно после первого открытия:
+		// следующий onopen обязан перечитать данные (поток live-only).
+		let needsCatchUp = false;
+
+		const clearRetry = () => {
+			if (retryTimer !== undefined) {
+				clearTimeout(retryTimer);
+				retryTimer = undefined;
+			}
+		};
+
 		const closeSource = () => {
+			clearRetry();
 			if (source === null) {
 				return;
 			}
@@ -123,6 +141,61 @@ export function useSSE<T>(
 			}
 			source.close();
 			source = null;
+		};
+
+		const runReconnect = () => {
+			const result = optionsRef.current.onReconnect?.();
+			if (result !== undefined) {
+				void Promise.resolve(result).catch(() => undefined);
+			}
+		};
+
+		const connect = () => {
+			if (disposed || source !== null || !enabled || document.hidden) {
+				return;
+			}
+			const eventSource = new EventSource(url);
+			source = eventSource;
+			eventSource.onopen = () => {
+				if (source !== eventSource) {
+					return;
+				}
+				updateStatus("open");
+				// Переподключение после обрыва: поток live-only, поэтому
+				// недостающие данные нужно догрузить.
+				if (needsCatchUp) {
+					needsCatchUp = false;
+					runReconnect();
+				}
+			};
+			eventSource.onerror = () => {
+				handleError(eventSource);
+			};
+			eventSource.onmessage = handleMessage;
+			if (eventName !== undefined) {
+				eventSource.addEventListener(eventName, handleMessage as EventListener);
+			}
+			for (const name of extraEvents) {
+				eventSource.addEventListener(name, handleExtraMessage);
+			}
+		};
+
+		// scheduleReconnect повторяет подключение после фатального ответа,
+		// когда EventSource уже закрыт и сам не поднимется.
+		const scheduleReconnect = () => {
+			if (
+				disposed ||
+				!enabled ||
+				document.hidden ||
+				source !== null ||
+				retryTimer !== undefined
+			) {
+				return;
+			}
+			retryTimer = setTimeout(() => {
+				retryTimer = undefined;
+				connect();
+			}, reconnectDelayMs);
 		};
 
 		// EventSource не показывает статус ответа: при фатальной ошибке
@@ -143,52 +216,29 @@ export function useSSE<T>(
 					return;
 				}
 			}
-			if (source === eventSource) {
-				updateStatus("connecting");
+			if (source !== eventSource) {
+				return;
 			}
+			// Сессия жива (или сеть недоступна): мёртвый источник закрываем и
+			// пробуем снова. Без этого поток молчал бы до перезагрузки.
+			closeSource();
+			needsCatchUp = true;
+			updateStatus("connecting");
+			scheduleReconnect();
 		};
 
 		const handleError = (eventSource: EventSource) => {
 			if (source !== eventSource) {
 				return;
 			}
-			// CONNECTING — браузер переподключится сам. CLOSED — фатальный
-			// ответ, и без проверки сессии EventSource молчал бы навсегда.
+			// CONNECTING — браузер переподключится сам, догоняющую загрузку
+			// сделает onopen. CLOSED — фатальный ответ: проверяем сессию.
 			if (eventSource.readyState !== EventSource.CLOSED) {
+				needsCatchUp = true;
 				updateStatus("connecting");
 				return;
 			}
 			void probeSession(eventSource);
-		};
-
-		const connect = () => {
-			if (disposed || source !== null || !enabled || document.hidden) {
-				return;
-			}
-			const eventSource = new EventSource(url);
-			source = eventSource;
-			eventSource.onopen = () => {
-				if (source === eventSource) {
-					updateStatus("open");
-				}
-			};
-			eventSource.onerror = () => {
-				handleError(eventSource);
-			};
-			eventSource.onmessage = handleMessage;
-			if (eventName !== undefined) {
-				eventSource.addEventListener(eventName, handleMessage as EventListener);
-			}
-			for (const name of extraEvents) {
-				eventSource.addEventListener(name, handleExtraMessage);
-			}
-		};
-
-		const runReconnect = () => {
-			const result = optionsRef.current.onReconnect?.();
-			if (result !== undefined) {
-				void Promise.resolve(result).catch(() => undefined);
-			}
 		};
 
 		// Возврат видимости: переподключаемся только если соединения нет, и
@@ -204,6 +254,8 @@ export function useSSE<T>(
 			}
 			connect();
 			if (wasClosed) {
+				// Догоняющая загрузка уже здесь: onopen не должен повторить её.
+				needsCatchUp = false;
 				runReconnect();
 			}
 		};

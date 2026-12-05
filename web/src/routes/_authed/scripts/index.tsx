@@ -10,6 +10,7 @@ import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { ScriptRunButton } from "../../../components/ScriptRunButton";
 import { useLive } from "../../../hooks/useLiveEvents";
 import { useOnline } from "../../../hooks/useOnline";
+import { usePasskey } from "../../../hooks/usePasskey";
 
 export const Route = createFileRoute("/_authed/scripts/")({
 	component: ScriptsPage,
@@ -21,16 +22,18 @@ type ListState =
 	| { kind: "ready"; items: Script[] };
 
 const secondaryButtonClass =
-	"rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:border-slate-500";
+	"rounded-lg border border-slate-700 px-2.5 py-2 text-sm text-slate-200 hover:border-slate-500 sm:px-3";
 
 function ScriptRow({
 	script,
 	busy,
+	error,
 	onToggle,
 	onDelete,
 }: {
 	script: Script;
 	busy: boolean;
+	error: string | null;
 	onToggle: (script: Script, enabled: boolean) => void;
 	onDelete: (script: Script) => void;
 }) {
@@ -56,6 +59,11 @@ function ScriptRow({
 								{script.group}
 							</span>
 						)}
+						{script.dangerous ? (
+							<span className="rounded-full border border-rose-800 bg-rose-500/10 px-2 py-0.5 text-[11px] text-rose-300">
+								опасный
+							</span>
+						) : null}
 					</div>
 					{script.description === "" ? null : (
 						<p className="truncate text-xs text-slate-500">
@@ -85,24 +93,33 @@ function ScriptRow({
 			</div>
 			<div className="mt-2 flex flex-wrap items-center gap-2">
 				<ScriptRunButton script={script} />
-				<Link
-					to="/scripts/$id"
-					params={{ id: String(script.id) }}
-					className={secondaryButtonClass}
-				>
-					Изменить
-				</Link>
-				<button
-					type="button"
-					onClick={() => onDelete(script)}
-					disabled={!online}
-					title={online ? undefined : "Нет сети"}
-					aria-disabled={online ? undefined : true}
-					className={`${secondaryButtonClass} text-rose-300 hover:border-rose-500`}
-				>
-					Удалить
-				</button>
+				{/* Пара вторичных действий переносится целиком: на узком экране
+				    «Удалить» не должно отрываться от «Изменить». */}
+				<div className="flex items-center gap-2">
+					<Link
+						to="/scripts/$id"
+						params={{ id: String(script.id) }}
+						className={secondaryButtonClass}
+					>
+						Изменить
+					</Link>
+					<button
+						type="button"
+						onClick={() => onDelete(script)}
+						disabled={!online}
+						title={online ? undefined : "Нет сети"}
+						aria-disabled={online ? undefined : true}
+						className={`${secondaryButtonClass} text-rose-300 hover:border-rose-500`}
+					>
+						Удалить
+					</button>
+				</div>
 			</div>
+			{error === null ? null : (
+				<p role="alert" className="mt-2 text-xs text-rose-400">
+					{error}
+				</p>
+			)}
 		</li>
 	);
 }
@@ -110,12 +127,16 @@ function ScriptRow({
 function ScriptsPage() {
 	const [state, setState] = useState<ListState>({ kind: "loading" });
 	const [busyId, setBusyId] = useState<number | null>(null);
-	const [pageError, setPageError] = useState<string | null>(null);
+	const [toggleError, setToggleError] = useState<{
+		id: number;
+		message: string;
+	} | null>(null);
 	const [deleting, setDeleting] = useState<Script | null>(null);
 	const [deleteError, setDeleteError] = useState<string | null>(null);
 	const mountedRef = useRef(true);
 	const loadGenerationRef = useRef(0);
 	const { versions } = useLive();
+	const { withStepUp } = usePasskey();
 
 	const load = useCallback(async () => {
 		const generation = loadGenerationRef.current;
@@ -164,16 +185,26 @@ function ScriptsPage() {
 
 	async function toggle(script: Script, enabled: boolean) {
 		setBusyId(script.id);
-		setPageError(null);
+		setToggleError(null);
+		const previous = script.enabled;
+		// Оптимистично: тумблер переключается сразу, а не после ответа сервера.
+		updateItems((items) =>
+			items.map((item) =>
+				item.id === script.id ? { ...item, enabled } : item,
+			),
+		);
 		try {
-			await scriptsApi.update(script.id, { enabled });
+			// Правка опасного скрипта требует step-up даже при выключении флага.
+			await withStepUp(() => scriptsApi.update(script.id, { enabled }));
+		} catch (cause) {
+			// Откат и ошибка рядом со строкой: список длинный, верх страницы
+			// при прокрутке не виден.
 			updateItems((items) =>
 				items.map((item) =>
-					item.id === script.id ? { ...item, enabled } : item,
+					item.id === script.id ? { ...item, enabled: previous } : item,
 				),
 			);
-		} catch (cause) {
-			setPageError(humanizeError(cause));
+			setToggleError({ id: script.id, message: humanizeError(cause) });
 		} finally {
 			setBusyId(null);
 		}
@@ -210,12 +241,6 @@ function ScriptsPage() {
 					Добавить
 				</Link>
 			</div>
-
-			{pageError === null ? null : (
-				<p role="alert" className="text-sm text-rose-400">
-					{pageError}
-				</p>
-			)}
 
 			{state.kind === "loading" ? (
 				<div
@@ -263,6 +288,7 @@ function ScriptsPage() {
 							key={script.id}
 							script={script}
 							busy={busyId === script.id}
+							error={toggleError?.id === script.id ? toggleError.message : null}
 							onToggle={(item, enabled) => {
 								void toggle(item, enabled);
 							}}
@@ -279,7 +305,7 @@ function ScriptsPage() {
 				}
 				description={
 					deleteError ??
-					"Скрипт исчезнет из реестра. История запусков останется."
+					"Скрипт исчезнет из реестра. История запусков и файлы логов будут удалены."
 				}
 				confirmLabel="Удалить"
 				tone="danger"

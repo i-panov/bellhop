@@ -206,3 +206,44 @@ func TestPruneRunsKeepsRunning(t *testing.T) {
 		t.Errorf("running run status = %q, want running", run.Status)
 	}
 }
+
+func TestRunLogPathPersistsBeforeFinish(t *testing.T) {
+	t.Parallel()
+
+	st := storetest.Open(t, filepath.Join(t.TempDir(), "test.db"))
+	script := newRunScript(t, st, "log-path")
+
+	id, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	const path = "/var/lib/bellhop/runs/run-1-2.log"
+	if err := st.SetRunLogPath(t.Context(), id, path); err != nil {
+		t.Fatalf("SetRunLogPath() error = %v", err)
+	}
+	run, err := st.GetRun(t.Context(), id)
+	if err != nil {
+		t.Fatalf("get running run: %v", err)
+	}
+	if run.LogPath != path {
+		t.Fatalf("log path during run = %q, want %q", run.LogPath, path)
+	}
+
+	// Паника до открытия файла: FinishRun без LogPath не должен затирать путь.
+	if err := st.FinishRun(t.Context(), id, &scripts.Run{
+		Status: scripts.StatusFailed, ExitCode: -1,
+	}); err != nil {
+		t.Fatalf("finish run: %v", err)
+	}
+	run, err = st.GetRun(t.Context(), id)
+	if err != nil {
+		t.Fatalf("get finished run: %v", err)
+	}
+	if run.LogPath != path {
+		t.Errorf("log path after finish = %q, want %q", run.LogPath, path)
+	}
+
+	if err := st.SetRunLogPath(t.Context(), id, ""); !errors.Is(err, errs.ErrInvalid) {
+		t.Errorf("SetRunLogPath(empty) error = %v, want ErrInvalid", err)
+	}
+}

@@ -21,6 +21,9 @@ type MemInfo struct{ Total, Available, SwapTotal, SwapFree uint64 }
 const (
 	// cpuIdleField — индекс поля idle в строке "cpu" из /proc/stat.
 	cpuIdleField = 4
+	// cpuGuestField — индекс поля guest: guest и guest_nice (поля 10–11)
+	// ядро уже включает в user и nice, поэтому в сумму тиков они не входят.
+	cpuGuestField = 9
 	// meminfoKB — размер кибибайта, в котором /proc/meminfo отдаёт значения.
 	meminfoKB = 1024
 	// celsiusMilli — делитель миллиградусов sysfs до градусов Цельсия.
@@ -54,8 +57,9 @@ func ParseCPU(r io.Reader) (CPUTimes, error) {
 		if err != nil {
 			return CPUTimes{}, fmt.Errorf("parse cpu idle: %w", err)
 		}
+		limit := min(len(fields), cpuGuestField)
 		var total uint64
-		for _, field := range fields[1:] {
+		for _, field := range fields[1:limit] {
 			ticks, err := strconv.ParseUint(field, 10, 64)
 			if err != nil {
 				return CPUTimes{}, fmt.Errorf("parse cpu ticks: %w", err)
@@ -129,8 +133,9 @@ func ParseMeminfo(r io.Reader) (MemInfo, error) {
 }
 
 // ReadTempC читает температуру SoC из sysfs в градусах Цельсия: берётся первый
-// существующий путь, а при отсутствии данных — ноль.
-func ReadTempC(paths []string) float64 {
+// существующий путь. Второе значение — найден ли датчик: вызывающий слой
+// отличает «нет датчика» от честного нуля.
+func ReadTempC(paths []string) (float64, bool) {
 	for _, path := range paths {
 		data, err := os.ReadFile(path) //nolint:gosec // paths задаёт владелец сэмплера: это только sysfs-зоны.
 		if err != nil {
@@ -141,10 +146,10 @@ func ReadTempC(paths []string) float64 {
 			continue
 		}
 
-		return float64(millis) / celsiusMilli
+		return float64(millis) / celsiusMilli, true
 	}
 
-	return 0
+	return 0, false
 }
 
 // ThermalPaths ищет в root тепловые зоны SoC по файлу type и возвращает пути

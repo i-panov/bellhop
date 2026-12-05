@@ -40,6 +40,9 @@ const (
 	sessionSelect = `SELECT s.device_id, d.name, s.expires_at, s.stepup_until, d.revoked
 		FROM sessions s JOIN devices d ON d.id = s.device_id
 		WHERE s.token_hash = ?`
+	// lastSeenWriteInterval — как часто last_seen пишется в базу: запись на
+	// каждый запрос раздувала бы WAL и конкурировала с сэмплером метрик.
+	lastSeenWriteInterval = 5 * time.Minute
 )
 
 // CreatePairToken сохраняет хеш одноразового токена пейринга.
@@ -75,10 +78,9 @@ func (st *Store) ConsumePairToken(ctx context.Context, tokenHash string, now tim
 	return affected == 1, nil
 }
 
-// CreateDevice регистрирует устройство и возвращает его ID. Колонки под IP в
-// схеме нет, поэтому ip принимается для совместимости с вызывающим слоем и
-// не сохраняется: адрес устройства виден в логах запросов.
-func (st *Store) CreateDevice(ctx context.Context, name, _ string) (int64, error) {
+// CreateDevice регистрирует устройство и возвращает его ID. Адрес устройства
+// в схеме не хранится: он виден в логах запросов.
+func (st *Store) CreateDevice(ctx context.Context, name string) (int64, error) {
 	if name == "" {
 		return 0, fmt.Errorf("device name: %w", errs.ErrInvalid)
 	}
@@ -129,16 +131,44 @@ func (st *Store) SessionByHash(ctx context.Context, tokenHash string) (SessionRo
 }
 
 // TouchSession обновляет last_seen устройства, которому принадлежит сессия.
+// Запись троттлится: HTTP-слой зовёт её на каждый аутентифицированный запрос.
 func (st *Store) TouchSession(ctx context.Context, tokenHash string) error {
+	now := time.Now().UTC()
 	_, err := st.db.ExecContext(ctx,
 		`UPDATE devices SET last_seen = ?
-		 WHERE id = (SELECT device_id FROM sessions WHERE token_hash = ?)`,
-		time.Now().UTC(), tokenHash)
+		 WHERE id = (SELECT device_id FROM sessions WHERE token_hash = ?)
+		   AND last_seen < ?`,
+		now, tokenHash, now.Add(-lastSeenWriteInterval))
 	if err != nil {
 		return fmt.Errorf("touch session: %w", err)
 	}
 
 	return nil
+}
+
+// PruneExpiredAuth удаляет истёкшие сессии и токены пейринга: без чистки
+// таблицы растут от каждого входа и каждой команды pair.
+func (st *Store) PruneExpiredAuth(ctx context.Context, now time.Time) (int64, int64, error) {
+	sessionsRes, err := st.db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE expires_at < ?`, now.UTC())
+	if err != nil {
+		return 0, 0, fmt.Errorf("prune sessions: %w", err)
+	}
+	tokensRes, err := st.db.ExecContext(ctx,
+		`DELETE FROM pair_tokens WHERE expires_at < ? OR used = 1`, now.UTC())
+	if err != nil {
+		return 0, 0, fmt.Errorf("prune pair tokens: %w", err)
+	}
+	sessions, err := sessionsRes.RowsAffected()
+	if err != nil {
+		return 0, 0, fmt.Errorf("prune sessions affected: %w", err)
+	}
+	tokens, err := tokensRes.RowsAffected()
+	if err != nil {
+		return 0, 0, fmt.Errorf("prune pair tokens affected: %w", err)
+	}
+
+	return sessions, tokens, nil
 }
 
 // SetStepUp продлевает окно подтверждения сессии до until. Отсутствующая

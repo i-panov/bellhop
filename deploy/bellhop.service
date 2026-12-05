@@ -18,11 +18,9 @@
 # 127.0.0.1, наружу смотрит Caddy с HTTPS и HSTS, доступ — по одноразовому
 # QR-пейрингу (BELLHOP_PAIR_TTL).
 #
-# Documentation: замените <owner> на свой GitHub-аккаунт.
-
 [Unit]
 Description=Bellhop server panel
-Documentation=https://github.com/<owner>/bellhop
+Documentation=https://github.com/i-panov/bellhop
 After=network-online.target docker.service
 Wants=network-online.target
 

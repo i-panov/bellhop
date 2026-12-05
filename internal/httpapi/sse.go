@@ -210,6 +210,11 @@ func (srv *Server) serveSSE(w http.ResponseWriter, r *http.Request, ch <-chan Ev
 		case <-r.Context().Done():
 			return
 		case <-heartbeat.C:
+			// Отозванное устройство не должно получать данные до перезапуска
+			// сервиса: поток проверяет сессию на каждом heartbeat.
+			if !srv.sessionAlive(r) {
+				return
+			}
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 				return
 			}

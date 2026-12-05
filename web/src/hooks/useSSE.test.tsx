@@ -3,72 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setUnauthorizedHandler } from "../api/client";
 import { invalidateSession } from "../api/session";
+import { FakeEventSource } from "../test/fakeEventSource";
 import { useSSE } from "./useSSE";
 
-type Listener = (event: Event) => void;
-
-class FakeEventSource {
-	static readonly CONNECTING = 0;
-	static readonly OPEN = 1;
-	static readonly CLOSED = 2;
-	static instances: FakeEventSource[] = [];
-
-	readonly url: string;
-	readyState: number = FakeEventSource.CONNECTING;
-	closed = false;
-	onopen: ((event: Event) => void) | null = null;
-	onerror: ((event: Event) => void) | null = null;
-	onmessage: ((event: MessageEvent) => void) | null = null;
-	private readonly listeners = new Map<string, Set<Listener>>();
-
-	constructor(url: string) {
-		this.url = url;
-		FakeEventSource.instances.push(this);
-	}
-
-	close() {
-		this.closed = true;
-		this.readyState = FakeEventSource.CLOSED;
-	}
-
-	addEventListener(type: string, listener: Listener) {
-		const bucket = this.listeners.get(type) ?? new Set<Listener>();
-		bucket.add(listener);
-		this.listeners.set(type, bucket);
-	}
-
-	removeEventListener(type: string, listener: Listener) {
-		this.listeners.get(type)?.delete(listener);
-	}
-
-	open() {
-		this.readyState = FakeEventSource.OPEN;
-		this.onopen?.(new Event("open"));
-	}
-
-	fail() {
-		this.readyState = FakeEventSource.CLOSED;
-		this.onerror?.(new Event("error"));
-	}
-
-	emit(type: string, data: unknown) {
-		const event = new MessageEvent(type, { data: JSON.stringify(data) });
-		if (type === "message") {
-			this.onmessage?.(event);
-			return;
-		}
-		for (const listener of this.listeners.get(type) ?? []) {
-			listener(event);
-		}
-	}
-}
-
 function firstSource(): FakeEventSource {
-	const source = FakeEventSource.instances[0];
-	if (source === undefined) {
-		throw new Error("EventSource was not created");
-	}
-	return source;
+	return FakeEventSource.first();
 }
 
 let hidden = false;
@@ -94,7 +33,7 @@ function resetHidden() {
 
 describe("useSSE", () => {
 	afterEach(() => {
-		FakeEventSource.instances = [];
+		FakeEventSource.reset();
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
@@ -325,6 +264,75 @@ describe("useSSE", () => {
 		expect(unauthorized).toHaveBeenCalledTimes(1);
 		expect(result.current.status).toBe("closed");
 		expect(fetchMock).toHaveBeenCalledWith("/api/session", expect.anything());
+	});
+
+	it("reconnects after a fatal non-401 error and catches up on open", async () => {
+		vi.useFakeTimers();
+		vi.stubGlobal("EventSource", FakeEventSource);
+		const fetchMock = vi.fn().mockResolvedValue(
+			new Response(JSON.stringify({ deviceName: "phone", deviceId: 1 }), {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		const onReconnect = vi.fn();
+
+		const { result } = renderHook(() =>
+			useSSE("/api/stream/metrics", {
+				onMessage: () => undefined,
+				onReconnect,
+			}),
+		);
+		const first = firstSource();
+		act(() => first.open());
+
+		act(() => first.fail());
+
+		// Проверка сессии и планирование повтора асинхронны: прокручиваем
+		// микрозадачи и таймеры, пока не появится новый источник.
+		await act(async () => {
+			for (
+				let step = 0;
+				step < 20 && FakeEventSource.instances.length < 2;
+				step += 1
+			) {
+				await Promise.resolve();
+				vi.advanceTimersByTime(3_000);
+			}
+		});
+		expect(first.closed).toBe(true);
+		expect(result.current.status).toBe("connecting");
+		expect(fetchMock).toHaveBeenCalledWith("/api/session", expect.anything());
+		expect(FakeEventSource.instances).toHaveLength(2);
+
+		const second = FakeEventSource.instances[1];
+		act(() => second?.open());
+		expect(result.current.status).toBe("open");
+		expect(onReconnect).toHaveBeenCalledTimes(1);
+	});
+
+	it("catches up when the browser reconnects after a transient error", () => {
+		vi.stubGlobal("EventSource", FakeEventSource);
+		const onReconnect = vi.fn();
+
+		renderHook(() =>
+			useSSE("/api/stream/metrics", {
+				onMessage: () => undefined,
+				onReconnect,
+			}),
+		);
+		const source = firstSource();
+		act(() => source.open());
+		expect(onReconnect).not.toHaveBeenCalled();
+
+		act(() => {
+			source.readyState = FakeEventSource.CONNECTING;
+			source.onerror?.(new Event("error"));
+		});
+		act(() => source.open());
+
+		expect(onReconnect).toHaveBeenCalledTimes(1);
 	});
 
 	it("closes the source and clears the hidden timer on unmount", () => {

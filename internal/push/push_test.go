@@ -33,7 +33,7 @@ func testLogger() (*slog.Logger, *bytes.Buffer) {
 func newDevice(t *testing.T, st *store.Store, name string) int64 {
 	t.Helper()
 
-	id, err := st.CreateDevice(t.Context(), name, "127.0.0.1")
+	id, err := st.CreateDevice(t.Context(), name)
 	if err != nil {
 		t.Fatalf("create device %q: %v", name, err)
 	}

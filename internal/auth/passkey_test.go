@@ -68,13 +68,13 @@ func (f *fakeWebAuthn) BeginLogin(user User, _ ...webauthn.LoginOption) (*protoc
 	challenge := protocol.URLEncodedBase64("login-challenge-0001")
 
 	return &protocol.CredentialAssertion{Response: protocol.PublicKeyCredentialRequestOptions{
-		Challenge:      challenge,
-		RelyingPartyID: testRPID,
-	}}, &webauthn.SessionData{
-		Challenge:      challenge.String(),
-		UserID:         user.ID,
-		RelyingPartyID: testRPID,
-	}, nil
+			Challenge:      challenge,
+			RelyingPartyID: testRPID,
+		}}, &webauthn.SessionData{
+			Challenge:      challenge.String(),
+			UserID:         user.ID,
+			RelyingPartyID: testRPID,
+		}, nil
 }
 
 // FinishLogin реализует WebAuthn.
@@ -210,7 +210,13 @@ func TestPasskeyRegistrationIsSingleUse(t *testing.T) {
 func TestPasskeyRegistrationRejectsExpiredChallenge(t *testing.T) {
 	t.Parallel()
 
-	mgr, st, _ := newFakeManager(t)
+	st := storetest.Open(t, filepath.Join(t.TempDir(), "expired.db"))
+	web := newFakeWebAuthn()
+	// Церемонии живут StepUpTTL: миллисекунда гарантирует истечение без сна
+	// на минуты. Проверяются и срок в базе, и Expires в JSON.
+	mgr := NewManager(st, config.Config{
+		PairTTL: 10 * time.Minute, SessionTTL: testSessionTTL, StepUpTTL: time.Millisecond,
+	}, web)
 	_, sess := pairDevice(t, mgr, "iPhone")
 	ctx := t.Context()
 
@@ -218,30 +224,13 @@ func TestPasskeyRegistrationRejectsExpiredChallenge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginPasskeyRegistration() error = %v", err)
 	}
-	key := challengePrefix + deviceKey(sess.DeviceID)
-	value, found, err := st.Setting(ctx, key)
-	if err != nil || !found {
-		t.Fatalf("Setting(%q) = %q, %v, %v; want a stored challenge", key, value, found, err)
-	}
-	var record challengeRecord
-	if err := json.Unmarshal([]byte(value), &record); err != nil {
-		t.Fatalf("decode stored challenge: %v", err)
-	}
-	record.Expires = time.Now().Add(-time.Minute)
-	raw, err := json.Marshal(record)
-	if err != nil {
-		t.Fatalf("encode expired challenge: %v", err)
-	}
-	if err := st.SetSetting(ctx, key, string(raw)); err != nil {
-		t.Fatalf("SetSetting() error = %v", err)
-	}
+	time.Sleep(20 * time.Millisecond)
 
 	err = mgr.FinishPasskeyRegistration(ctx, sess, challengeID, []byte(`{"id":"credential-1"}`))
 	if !errors.Is(err, ErrBadCredential) {
 		t.Fatalf("FinishPasskeyRegistration(expired) error = %v, want ErrBadCredential", err)
 	}
 }
-
 func TestPasskeyLoginIssuesSession(t *testing.T) {
 	t.Parallel()
 

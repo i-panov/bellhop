@@ -32,6 +32,9 @@ const (
 	defaultLang = "C.UTF-8"
 	// envLineSeparator — разделитель KEY и VALUE в env-файле.
 	envLineSeparator = "="
+	// maxEnvFileBytes — предел размера env-файла: больше мегабайта переменных
+	// окружения не бывает, а нерегулярный файл (например, /dev/zero) читать нельзя.
+	maxEnvFileBytes = 1 << 20
 )
 
 // ShellExecutor запускает скрипты в хостовом окружении.
@@ -210,7 +213,24 @@ func parseEnvFile(path string) ([]envEntry, error) {
 		return nil, nil
 	}
 
-	data, err := os.ReadFile(path) //nolint:gosec // путь к env-файлу задаёт администратор в настройках скрипта.
+	file, err := os.Open(path) //nolint:gosec // путь к env-файлу задаёт администратор в настройках скрипта.
+	if err != nil {
+		return nil, fmt.Errorf("read env file %q: %w", path, err)
+	}
+	defer file.Close() //nolint:errcheck // файл только читается
+
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat env file %q: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: env file %q is not a regular file", errs.ErrInvalid, path)
+	}
+	if info.Size() > maxEnvFileBytes {
+		return nil, fmt.Errorf("%w: env file %q is larger than %d bytes",
+			errs.ErrInvalid, path, maxEnvFileBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxEnvFileBytes))
 	if err != nil {
 		return nil, fmt.Errorf("read env file %q: %w", path, err)
 	}

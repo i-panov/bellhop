@@ -294,6 +294,12 @@ describe("settings screen", () => {
 		await screen.findByText("Laptop");
 		expect(screen.getByText("это устройство")).toBeInTheDocument();
 		clickRevoke("Pixel");
+		// Своё устройство теперь подтверждается обычным диалогом (не passkey).
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			within(dialog).getByText("Отозвать это устройство?"),
+		).toBeInTheDocument();
+		fireEvent.click(within(dialog).getByRole("button", { name: "Отозвать" }));
 
 		await waitFor(() =>
 			expect(
@@ -493,7 +499,7 @@ describe("settings screen", () => {
 		expect(within(about).getAllByText("—")).toHaveLength(3);
 	});
 
-	it("logs out, deletes the session and navigates to /pair", async () => {
+	it("logs out, deletes the session and navigates to /login", async () => {
 		const fetchMock = stubFetch(createServer());
 		const router = await renderAt("/settings");
 
@@ -501,7 +507,7 @@ describe("settings screen", () => {
 		const dialog = await screen.findByRole("dialog");
 		fireEvent.click(within(dialog).getByRole("button", { name: "Выйти" }));
 
-		await waitFor(() => expect(router.state.location.pathname).toBe("/pair"));
+		await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
 		expect(
 			requests(fetchMock).some(
 				(request) =>

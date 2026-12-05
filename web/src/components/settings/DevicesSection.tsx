@@ -9,6 +9,7 @@ import type {
 } from "../../hooks/useDeviceManagement";
 import { useOnline } from "../../hooks/useOnline";
 import { formatStartedAt } from "../../lib/format";
+import { ConfirmDialog } from "../ConfirmDialog";
 
 const cardClass =
 	"space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4";
@@ -87,6 +88,7 @@ function DeviceRow({
 }) {
 	const online = useOnline();
 	const editing = rename.editingId === device.id;
+	const [confirming, setConfirming] = useState(false);
 
 	return (
 		<tr className="border-t border-slate-800">
@@ -95,7 +97,9 @@ function DeviceRow({
 					<RenameForm device={device} rename={rename} />
 				) : (
 					<span className="flex flex-wrap items-center gap-2">
-						<span className="text-slate-100">{device.name}</span>
+						<span className="min-w-0 break-all text-slate-100">
+							{device.name}
+						</span>
 						{device.self ? (
 							<span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-300">
 								это устройство
@@ -117,13 +121,20 @@ function DeviceRow({
 					</span>
 				)}
 			</td>
-			<td className="py-2 pr-2 text-xs text-slate-500">
+			<td className="hidden py-2 pr-2 text-xs whitespace-nowrap text-slate-500 sm:table-cell">
 				{formatStartedAt(device.lastSeen)}
 			</td>
 			<td className="py-2 text-right">
 				<button
 					type="button"
-					onClick={() => onRevoke(device)}
+					onClick={() => {
+						// Своё устройство теряет доступ сразу: спрашиваем подтверждение.
+						if (device.self) {
+							setConfirming(true);
+							return;
+						}
+						onRevoke(device);
+					}}
 					disabled={revoking || !online}
 					title={online ? undefined : "Нет сети"}
 					aria-disabled={online ? undefined : true}
@@ -131,6 +142,21 @@ function DeviceRow({
 				>
 					{revoking ? "Отзываю…" : "Отозвать"}
 				</button>
+				{device.self ? (
+					<ConfirmDialog
+						open={confirming}
+						title="Отозвать это устройство?"
+						description="Сессия завершится сразу, и для возврата понадобится новый QR-код или passkey."
+						confirmLabel="Отозвать"
+						tone="danger"
+						busy={revoking}
+						onCancel={() => setConfirming(false)}
+						onConfirm={() => {
+							setConfirming(false);
+							onRevoke(device);
+						}}
+					/>
+				) : null}
 			</td>
 		</tr>
 	);
@@ -194,7 +220,10 @@ export function DevicesSection({
 							<th scope="col" className="pr-2 pb-1 font-medium">
 								Устройство
 							</th>
-							<th scope="col" className="pr-2 pb-1 font-medium">
+							<th
+								scope="col"
+								className="hidden pr-2 pb-1 font-medium whitespace-nowrap sm:table-cell"
+							>
 								Последняя активность
 							</th>
 							<th scope="col" className="pb-1 text-right font-medium">

@@ -71,6 +71,17 @@ func (st *Store) InsertSeries(ctx context.Context, samples []metrics.SeriesSampl
 	return int64(len(samples)) - inserted, nil
 }
 
+// NewestSeriesTs возвращает время самой свежей точки разрешения (0 — данных нет).
+func (st *Store) NewestSeriesTs(ctx context.Context, res int) (int64, error) {
+	var newest int64
+	if err := st.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(ts), 0) FROM series_samples WHERE res = ?`, res).Scan(&newest); err != nil {
+		return 0, fmt.Errorf("newest series res=%d: %w", res, err)
+	}
+
+	return newest, nil
+}
+
 // SeriesHistory отдаёт историю серии за [from, to), сгруппированную в бакеты
 // по bucket секунд. Значение точки — среднее по сохранённым агрегатам.
 func (st *Store) SeriesHistory(ctx context.Context, series string, res int, from, to int64, bucket int) ([]metrics.Point, error) {

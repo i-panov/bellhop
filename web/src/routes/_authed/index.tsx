@@ -102,8 +102,11 @@ function MetricTiles({ latest }: { latest: Snapshot }) {
 			/>
 			<Tile
 				label="Температура"
-				value={`${formatNumber(latest.tempC, 1)} °C`}
-				tone={temperatureTone}
+				value={
+					latest.tempOk === false ? "—" : `${formatNumber(latest.tempC, 1)} °C`
+				}
+				hint={latest.tempOk === false ? "датчик не найден" : undefined}
+				tone={latest.tempOk === false ? undefined : temperatureTone}
 			/>
 			<Tile
 				label="RAM"
@@ -148,10 +151,12 @@ function ChartCard({
 	series,
 	range,
 	onRangeChange,
+	showTemperature,
 }: {
 	series: Point[];
 	range: MetricsRange;
 	onRangeChange: (range: MetricsRange) => void;
+	showTemperature: boolean;
 }) {
 	return (
 		<section className={`${cardClass} space-y-3`}>
@@ -165,16 +170,18 @@ function ChartCard({
 				<RangeSwitch range={range} onChange={onRangeChange} />
 			</div>
 			<MetricChart points={series.map(toCpuPoint)} unit="%" />
-			<div className="border-t border-slate-800 pt-3">
-				<h3 className="text-xs uppercase tracking-wide text-slate-400">
-					Температура
-				</h3>
-				<MetricChart
-					points={series.map(toTempPoint)}
-					unit="°C"
-					color="#fbbf24"
-				/>
-			</div>
+			{showTemperature ? (
+				<div className="border-t border-slate-800 pt-3">
+					<h3 className="text-xs uppercase tracking-wide text-slate-400">
+						Температура
+					</h3>
+					<MetricChart
+						points={series.map(toTempPoint)}
+						unit="°C"
+						color="#fbbf24"
+					/>
+				</div>
+			) : null}
 		</section>
 	);
 }
@@ -276,7 +283,8 @@ function RecentRuns({
 }
 
 function DashboardPage() {
-	const { latest, series, range, setRange, offline } = useMetrics();
+	const { latest, series, range, setRange, offline, error, retry } =
+		useMetrics();
 	const live = useLive();
 	const recent = useRecentRuns(live.versions.runs);
 
@@ -298,12 +306,34 @@ function DashboardPage() {
 				) : null}
 			</header>
 
+			{error === null ? null : (
+				<div className="space-y-2 rounded-xl border border-slate-800 p-3">
+					<p role="alert" className="text-sm text-rose-400">
+						{error}
+					</p>
+					<button
+						type="button"
+						onClick={retry}
+						className="rounded-lg bg-emerald-600 px-3 py-1 text-sm font-medium"
+					>
+						Повторить
+					</button>
+				</div>
+			)}
+
 			{latest === null ? (
-				<WaitingForMetrics />
+				error === null ? (
+					<WaitingForMetrics />
+				) : null
 			) : (
 				<>
 					<MetricTiles latest={latest} />
-					<ChartCard series={series} range={range} onRangeChange={setRange} />
+					<ChartCard
+						series={series}
+						range={range}
+						onRangeChange={setRange}
+						showTemperature={latest.tempOk !== false}
+					/>
 				</>
 			)}
 

@@ -35,8 +35,6 @@ const (
 	dbFileName = "bellhop.db"
 	// runLogDir — подкаталог логов запусков внутри каталога данных.
 	runLogDir = "runs"
-	// metricsEventName — имя SSE-события с замером для живого графика.
-	metricsEventName = "metrics"
 	// runConcurrency — сколько запусков разрешено одновременно.
 	runConcurrency = 3
 	// runHistoryPerScript — сколько последних запусков хранится на скрипт.
@@ -83,6 +81,9 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 	if err := os.MkdirAll(cfg.DataDir, dataDirMode); err != nil {
 		return nil, fmt.Errorf("data dir %q: %w", cfg.DataDir, err)
 	}
+	if err := ensurePrivateDir(cfg.DataDir); err != nil {
+		return nil, err
+	}
 	lock, err := acquireInstanceLock(cfg.DataDir)
 	if err != nil {
 		return nil, err
@@ -106,7 +107,7 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 	sampler := metrics.NewSampler()
 	sampler.Store = st
 	sampler.OnSample = func(snapshot metrics.Snapshot) {
-		broker.Publish(httpapi.Event{Name: metricsEventName, Data: snapshot})
+		broker.Publish(httpapi.Event{Name: httpapi.MetricsEventName, Data: snapshot})
 	}
 	// Период опроса из базы важнее конфига: выбор из UI переживает перезапуск.
 	sampler.SetInterval(metricsInterval(ctx, st, cfg.MetricsInterval))
@@ -208,6 +209,38 @@ func localModeWarning() string {
 	return "local mode: http without TLS, cookies are not Secure — use a domain + Caddy in production"
 }
 
+// ensurePrivateDir приводит каталог данных к 0700: MkdirAll не меняет права
+// существующего каталога, а в нём лежат база с сессиями и ключами push.
+func ensurePrivateDir(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("data dir %q: %w", path, err)
+	}
+	if info.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	if err := os.Chmod(path, dataDirMode); err != nil {
+		return fmt.Errorf("chmod data dir %q: %w", path, err)
+	}
+
+	return nil
+}
+
+// listenOnLoopback сообщает, что адрес прослушивания петлевой: панель
+// рассчитана на Caddy впереди, прямой доступ по сети обходит TLS.
+func listenOnLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+
+	return ip != nil && ip.IsLoopback()
+}
+
 // publicOriginHost возвращает хост публичного адреса панели без схемы и пути:
 // проверка Origin принимает его наравне с Host запроса.
 func publicOriginHost(publicURL string) string {
@@ -286,35 +319,51 @@ func pruneRuns(ctx context.Context, st *store.Store, logger *slog.Logger) {
 	pruneRunsWith(ctx, st, runHistoryPerScript, runHistoryTotal, logger)
 }
 
-// pruneSettings удаляет истёкшие церемонии WebAuthn: брошенные входы и
-// подтверждения иначе оставались бы в settings навсегда.
-func pruneSettings(ctx context.Context, st *store.Store, logger *slog.Logger) {
-	removed, err := st.DeleteExpiredSettings(ctx, time.Now())
+// pruneChallenges удаляет истёкшие церемонии WebAuthn: брошенные входы и
+// подтверждения иначе оставались бы в базе навсегда.
+func pruneChallenges(ctx context.Context, st *store.Store, logger *slog.Logger) {
+	removed, err := st.PruneExpiredChallenges(ctx, time.Now())
 	if err != nil {
-		logger.Warn("prune settings", "error", err)
+		logger.Warn("prune challenges", "error", err)
 
 		return
 	}
 	if removed > 0 {
-		logger.Info("pruned settings", "keys", removed)
+		logger.Info("pruned challenges", "keys", removed)
 	}
 }
 
-// pruneRunsLoop чистит историю и истёкшие церемонии сразу при старте и далее
-// раз в сутки.
+// pruneExpiredAuth удаляет истёкшие сессии и токены пейринга: без чистки
+// таблицы растут от каждого входа и каждой команды pair.
+func pruneExpiredAuth(ctx context.Context, st *store.Store, logger *slog.Logger) {
+	sessions, tokens, err := st.PruneExpiredAuth(ctx, time.Now())
+	if err != nil {
+		logger.Warn("prune auth", "error", err)
+
+		return
+	}
+	if sessions > 0 || tokens > 0 {
+		logger.Info("pruned auth", "sessions", sessions, "pair_tokens", tokens)
+	}
+}
+
+// pruneRunsLoop чистит историю, истёкшие церемонии и сессии сразу при старте
+// и далее раз в сутки.
 func pruneRunsLoop(ctx context.Context, st *store.Store, logger *slog.Logger) {
 	ticker := time.NewTicker(runPruneInterval)
 	defer ticker.Stop()
 
 	pruneRuns(ctx, st, logger)
-	pruneSettings(ctx, st, logger)
+	pruneChallenges(ctx, st, logger)
+	pruneExpiredAuth(ctx, st, logger)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			pruneRuns(ctx, st, logger)
-			pruneSettings(ctx, st, logger)
+			pruneChallenges(ctx, st, logger)
+			pruneExpiredAuth(ctx, st, logger)
 		}
 	}
 }
@@ -337,6 +386,10 @@ func runServe(ctx context.Context, envFile string) error {
 	if cfg.LocalMode {
 		logger.Warn(localModeWarning(), "public_url", cfg.PublicURL)
 	}
+	if !listenOnLoopback(cfg.Listen) {
+		logger.Warn("BELLHOP_LISTEN is not loopback: expose the panel through the reverse proxy only",
+			"listen", cfg.Listen)
+	}
 
 	runCtx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -356,6 +409,7 @@ func runServe(ctx context.Context, envFile string) error {
 		group.Go(func() { metrics.PruneSeriesLoop(runCtx, application.st, metrics.SeriesTiers(), logger) })
 		group.Go(func() { pruneRunsLoop(runCtx, application.st, logger) })
 		if application.sensors != nil {
+			group.Go(func() { application.sensors.RunFast(runCtx, application.sampler.CurrentInterval) })
 			group.Go(func() { application.sensors.RunPeriodic(runCtx) })
 		}
 		group.Wait()
@@ -379,7 +433,7 @@ func runServe(ctx context.Context, envFile string) error {
 		serveErr <- server.ListenAndServe()
 	}()
 
-	err = waitForShutdown(runCtx, server, serveErr, logger)
+	err = waitForShutdown(runCtx, server, serveErr, stop, logger)
 	// Отмена runCtx останавливает фоновые циклы; активные запуски отвязаны от
 	// неё и получают отмену отдельно через CancelRuns.
 	stop()
@@ -399,7 +453,13 @@ func runServe(ctx context.Context, envFile string) error {
 // waitForShutdown ждёт ошибку прослушивания или отмену ctx. По отмене гасит
 // сервер мягко, а если SSE-потоки не отпустили соединения за shutdownTimeout —
 // обрывает их принудительно.
-func waitForShutdown(ctx context.Context, server *http.Server, serveErr <-chan error, logger *slog.Logger) error {
+func waitForShutdown(
+	ctx context.Context,
+	server *http.Server,
+	serveErr <-chan error,
+	stopContext func(),
+	logger *slog.Logger,
+) error {
 	select {
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -410,6 +470,9 @@ func waitForShutdown(ctx context.Context, server *http.Server, serveErr <-chan e
 	case <-ctx.Done():
 	}
 
+	// Отменяем базовый контекст запросов до Shutdown: SSE-обработчики
+	// завершатся по r.Context().Done(), а не будут ждать дедлайна.
+	stopContext()
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {

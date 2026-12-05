@@ -25,6 +25,65 @@ function canRender(): boolean {
 	return typeof Path2D !== "undefined";
 }
 
+// ruMonth и соседние форматтеры — русские подписи оси времени: uPlot по
+// умолчанию печатает en-US («12/5/26 7:44pm»), и на телефоне подписи наезжают.
+const ruMonth = new Intl.DateTimeFormat("ru-RU", { month: "short" });
+const ruDayMonth = new Intl.DateTimeFormat("ru-RU", {
+	day: "2-digit",
+	month: "2-digit",
+});
+const ruDayMonthYear = new Intl.DateTimeFormat("ru-RU", {
+	day: "2-digit",
+	month: "2-digit",
+	year: "2-digit",
+});
+const ruYear = new Intl.DateTimeFormat("ru-RU", { year: "numeric" });
+const ruTime = new Intl.DateTimeFormat("ru-RU", {
+	hour: "2-digit",
+	minute: "2-digit",
+});
+const ruTimeSeconds = new Intl.DateTimeFormat("ru-RU", {
+	hour: "2-digit",
+	minute: "2-digit",
+	second: "2-digit",
+});
+
+const yearToken = /\{YYYY\}|\{YY\}/;
+const monthToken = /\{MMMM\}|\{MMM\}|\{MM\}|\{M\}/;
+const dayToken = /\{DD\}|\{D\}/;
+const secondsToken = /\{ss\}|\{s\}/;
+const timeToken = /\{HH\}|\{H\}|\{hh\}|\{h\}|\{mm\}|\{m\}|\{aa\}/;
+
+// russianDateFormatter переводит шаблоны uPlot в компактные русские подписи:
+// внутри суток — только время, на границе суток — дата и время.
+function russianDateFormatter(template: string): (date: Date) => string {
+	const hasYear = yearToken.test(template);
+	const hasMonth = monthToken.test(template);
+	const hasDay = dayToken.test(template);
+	const hasSeconds = secondsToken.test(template);
+	const hasTime = hasSeconds || timeToken.test(template);
+
+	return (date) => {
+		const parts: string[] = [];
+		if (hasDay) {
+			parts.push(
+				hasYear && !hasTime
+					? ruDayMonthYear.format(date)
+					: ruDayMonth.format(date),
+			);
+		} else if (hasMonth) {
+			parts.push(ruMonth.format(date));
+		} else if (hasYear) {
+			parts.push(ruYear.format(date));
+		}
+		if (hasTime) {
+			parts.push(hasSeconds ? ruTimeSeconds.format(date) : ruTime.format(date));
+		}
+
+		return parts.join(" ");
+	};
+}
+
 // MetricChart держит один инстанс uPlot на смонтированный график: данные
 // приходят через setData, а размер обновляется ResizeObserver'ом.
 export function MetricChart({
@@ -46,6 +105,7 @@ export function MetricChart({
 			legend: { show: false },
 			cursor: { show: false },
 			scales: { x: { time: true } },
+			fmtDate: russianDateFormatter,
 			axes: [
 				{
 					stroke: axisColor,

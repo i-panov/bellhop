@@ -71,7 +71,7 @@ func (m *Manager) BeginStepUp(ctx context.Context, sess *Session) (*protocol.Cre
 	if err != nil {
 		return nil, "", err
 	}
-	if err := m.store.SetSetting(ctx, stepUpChallengePrefix+challengeID, value); err != nil {
+	if err := m.store.SaveChallenge(ctx, stepUpChallengePrefix+challengeID, value, session.Expires); err != nil {
 		return nil, "", fmt.Errorf("store step-up challenge: %w", err)
 	}
 

@@ -26,6 +26,9 @@ func isolateEnv(t *testing.T) {
 			t.Setenv(key, "")
 		}
 	}
+	// Корни скриптов обязательны: тестам, которым они не важны, даём рабочий
+	// дефолт. Тесты про сами корни переопределяют переменную после хелпера.
+	t.Setenv("BELLHOP_SCRIPT_ROOTS", "/srv/scripts")
 }
 
 func setPublicURL(t *testing.T) {
@@ -51,8 +54,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DataDir != "/var/lib/bellhop" {
 		t.Errorf("DataDir = %q, want /var/lib/bellhop", cfg.DataDir)
 	}
-	if len(cfg.ScriptRoots) != 1 || cfg.ScriptRoots[0] != "/home/ilya/scripts" {
-		t.Errorf("ScriptRoots = %v", cfg.ScriptRoots)
+	if len(cfg.ScriptRoots) != 1 || cfg.ScriptRoots[0] != "/srv/scripts" {
+		t.Errorf("ScriptRoots = %v, want the configured root", cfg.ScriptRoots)
 	}
 	if cfg.DockerHost != "unix:///var/run/docker.sock" {
 		t.Errorf("DockerHost = %q, want unix:///var/run/docker.sock", cfg.DockerHost)
@@ -98,6 +101,24 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadRequiresScriptRoots(t *testing.T) {
+	// Не параллельный: isolateEnv меняет переменные окружения процесса.
+	isolateEnv(t)
+	setPublicURL(t)
+	t.Setenv("BELLHOP_SCRIPT_ROOTS", "")
+
+	_, err := config.Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want a validation error for missing roots")
+	}
+	if !errors.Is(err, errs.ErrInvalid) {
+		t.Errorf("Load() error = %v, want errors.Is(_, ErrInvalid)", err)
+	}
+	if !strings.Contains(err.Error(), "BELLHOP_SCRIPT_ROOTS is required") {
+		t.Errorf("Load() error = %v, want it to mention BELLHOP_SCRIPT_ROOTS", err)
+	}
+}
+
 func TestLoadRejectsNonHTTPSPublicURL(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -109,7 +130,9 @@ func TestLoadRejectsNonHTTPSPublicURL(t *testing.T) {
 		{name: "missing scheme", publicURL: "bellhop.example.com", wantErr: true},
 		{name: "https without host", publicURL: "https://", wantErr: true},
 		{name: "ftp", publicURL: "ftp://host", wantErr: true},
-		{name: "https with base path", publicURL: "https://bellhop.example.com/base", wantErr: false},
+		{name: "https with base path", publicURL: "https://bellhop.example.com/base", wantErr: true},
+		{name: "https with query", publicURL: "https://bellhop.example.com/?x=1", wantErr: true},
+		{name: "https with fragment", publicURL: "https://bellhop.example.com/#t=1", wantErr: true},
 	}
 
 	for _, tt := range tests {

@@ -85,24 +85,19 @@ export function ScriptRunButton({ script }: ScriptRunButtonProps) {
 	}
 
 	if (activeRun !== undefined) {
+		// Одна ссылка вместо пары «статус + открыть лог»: ряд действий остаётся
+		// в одну строку, а title/aria-label объясняют, куда ведёт переход.
 		return (
-			<div className="flex flex-col items-stretch gap-1">
-				<Link
-					to="/runs/$runId"
-					params={{ runId: String(activeRun.runId) }}
-					className="flex items-center justify-center gap-1 rounded-lg border border-emerald-700 bg-emerald-500/10 px-3 py-2 text-sm font-medium text-emerald-300 hover:border-emerald-500"
-				>
-					<Loader2 size={14} aria-hidden className="animate-spin" />
-					Выполняется…
-				</Link>
-				<Link
-					to="/runs/$runId"
-					params={{ runId: String(activeRun.runId) }}
-					className="text-center text-xs text-emerald-400 underline-offset-2 hover:text-emerald-300 hover:underline"
-				>
-					Открыть лог
-				</Link>
-			</div>
+			<Link
+				to="/runs/$runId"
+				params={{ runId: String(activeRun.runId) }}
+				title="Открыть журнал запуска"
+				aria-label={`Выполняется: ${script.name}. Открыть журнал запуска`}
+				className="flex items-center justify-center gap-1.5 rounded-lg border border-emerald-700 bg-emerald-500/10 px-2.5 py-2 text-sm font-medium text-emerald-300 hover:border-emerald-500 sm:px-3"
+			>
+				<Loader2 size={14} aria-hidden className="animate-spin" />
+				Выполняется…
+			</Link>
 		);
 	}
 

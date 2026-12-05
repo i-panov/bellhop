@@ -16,8 +16,8 @@ const (
 	metricsHistoryPoints = 360
 	// defaultHistoryRange — диапазон для неизвестного значения range.
 	defaultHistoryRange = "24h"
-	// metricsEventName — имя SSE-события с замером.
-	metricsEventName = "metrics"
+	// MetricsEventName — имя SSE-события с замером.
+	MetricsEventName = "metrics"
 )
 
 // historyRange — окно, разрешение и бакет выборки истории.
@@ -105,7 +105,7 @@ func (srv *Server) serveRollupHistory(w http.ResponseWriter, r *http.Request, rn
 }
 
 // ringHistory отдаёт часовую историю из кольца в памяти в форме точек API:
-// 5-секундные замеры прореживаются до 240 точек.
+// замеры прореживаются до metricsHistoryPoints точек.
 func (srv *Server) ringHistory() []metrics.Point {
 	snaps := metrics.Downsample(srv.deps.Metrics.Ring.Window(time.Hour), metricsHistoryPoints)
 	points := make([]metrics.Point, len(snaps))
@@ -146,11 +146,12 @@ func (srv *Server) handleMetricsStream(w http.ResponseWriter, r *http.Request) {
 }
 
 // streamMetrics возвращает канал, который начинается с последнего замера,
-// а затем транслирует события брокера до отмены ctx.
+// а затем транслирует события метрик из брокера до отмены ctx. События других
+// имён отбрасываются: у глобального брокера может появиться второй публикатор.
 func (srv *Server) streamMetrics(ctx context.Context, source <-chan Event) <-chan Event {
 	out := make(chan Event, brokerBuffer)
 	if snap, ok := srv.deps.Metrics.Ring.Last(); ok {
-		out <- Event{Name: metricsEventName, Data: snap}
+		out <- Event{Name: MetricsEventName, Data: snap}
 	}
 	go func() {
 		defer close(out)
@@ -161,6 +162,9 @@ func (srv *Server) streamMetrics(ctx context.Context, source <-chan Event) <-cha
 			case ev, ok := <-source:
 				if !ok {
 					return
+				}
+				if ev.Name != MetricsEventName {
+					continue
 				}
 				select {
 				case out <- ev:

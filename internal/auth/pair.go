@@ -29,9 +29,8 @@ func (m *Manager) NewPairToken(ctx context.Context) (string, error) {
 
 // Exchange обменивает токен пейринга на сессию нового устройства. Токен
 // срабатывает ровно один раз: истёкший, использованный и неизвестный токен
-// дают errs.ErrUnauthorized. name — обычно User-Agent, ip сохраняется
-// вызывающим слоем в логах.
-func (m *Manager) Exchange(ctx context.Context, token, name, ip string) (string, *Session, error) {
+// дают errs.ErrUnauthorized. name — обычно User-Agent.
+func (m *Manager) Exchange(ctx context.Context, token, name string) (string, *Session, error) {
 	if token == "" {
 		return "", nil, fmt.Errorf("%w: pair token is empty", errs.ErrInvalid)
 	}
@@ -48,7 +47,7 @@ func (m *Manager) Exchange(ctx context.Context, token, name, ip string) (string,
 	}
 
 	device := deviceName(name)
-	deviceID, err := m.store.CreateDevice(ctx, device, ip)
+	deviceID, err := m.store.CreateDevice(ctx, device)
 	if err != nil {
 		return "", nil, fmt.Errorf("create device: %w", err)
 	}

@@ -64,12 +64,41 @@ function urlBase64ToBytes(value: string): Uint8Array<ArrayBuffer> {
 	return bytes;
 }
 
+const serviceWorkerTimeoutMs = 5_000;
+
+// withTimeout не даёт зависнуть на промисах, которые никогда не реджектятся:
+// navigator.serviceWorker.ready ждёт регистрацию бесконечно (в dev-режиме её нет).
+function withTimeout<T>(promise: Promise<T>, message: string): Promise<T> {
+	return new Promise((resolve, reject) => {
+		const timer = setTimeout(() => {
+			reject(new PushError("subscription_failed", message));
+		}, serviceWorkerTimeoutMs);
+		promise.then(
+			(value) => {
+				clearTimeout(timer);
+				resolve(value);
+			},
+			(error: unknown) => {
+				clearTimeout(timer);
+				reject(error instanceof Error ? error : new Error(String(error)));
+			},
+		);
+	});
+}
+
+function readyRegistration(): Promise<ServiceWorkerRegistration> {
+	return withTimeout(
+		navigator.serviceWorker.ready,
+		"Service worker не активировался — перезагрузите страницу и повторите",
+	);
+}
+
 async function currentSubscription(): Promise<PushSubscription | null> {
 	if (!pushSupported()) {
 		return null;
 	}
 	try {
-		const registration = await navigator.serviceWorker.ready;
+		const registration = await readyRegistration();
 		return await registration.pushManager.getSubscription();
 	} catch {
 		// Подписка недоступна (нет регистрации, запрет браузера) — для UI это
@@ -94,7 +123,7 @@ export async function enablePush(): Promise<void> {
 	}
 
 	const { publicKey } = await api.get<{ publicKey: string }>("/api/push/vapid");
-	const registration = await navigator.serviceWorker.ready;
+	const registration = await readyRegistration();
 	let subscription: PushSubscription;
 	try {
 		const existing = await registration.pushManager.getSubscription();

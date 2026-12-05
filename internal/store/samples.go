@@ -69,6 +69,19 @@ func (st *Store) InsertSamples(ctx context.Context, samples []metrics.Sample) (i
 	return int64(len(samples)) - inserted, nil
 }
 
+// NewestSampleTs возвращает время самой свежей сохранённой точки разрешения
+// (0 — данных нет). По нему чистка якорится на данные, а не на системные
+// часы: скачок вперёд на старте иначе стёр бы свежую историю.
+func (st *Store) NewestSampleTs(ctx context.Context, res int64) (int64, error) {
+	var newest int64
+	if err := st.db.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(ts), 0) FROM metric_samples WHERE res = ?`, res).Scan(&newest); err != nil {
+		return 0, fmt.Errorf("newest sample res=%d: %w", res, err)
+	}
+
+	return newest, nil
+}
+
 // History отдаёт историю разрешения res за [from, to), сгруппированную в
 // бакеты по bucket секунд. Значения усредняются, пики берутся максимумом:
 // AVG поверх уже усреднённых минутных строк — это сознательное решение, при

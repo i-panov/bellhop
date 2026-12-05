@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, humanizeError } from "../api/client";
@@ -74,6 +74,13 @@ function PairPage() {
 			// затем предлагаем passkey либо уходим с экрана пейринга.
 			invalidateSession();
 			await getSession();
+			// Токен потрачен и одноразовый: убираем его из адресной строки,
+			// не дожидаясь, пока пользователь закроет passkey-промпт.
+			window.history.replaceState(
+				window.history.state,
+				"",
+				`${window.location.pathname}${window.location.search}`,
+			);
 			setPromptOpen(true);
 		} catch (err) {
 			setError(humanizeError(err));
@@ -135,7 +142,7 @@ function PairPage() {
 						className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-left"
 					>
 						<h2 id="passkey-prompt-title" className="text-base font-semibold">
-							Добавить Face ID для входа без QR?
+							Добавить passkey для входа без QR?
 						</h2>
 						<p className="text-sm text-slate-400">
 							Passkey позволит входить на этом устройстве отпечатком или Face
@@ -181,13 +188,24 @@ function PairPage() {
 						{busy ? "Подключаю устройство…" : "Подключить устройство"}
 					</button>
 				) : (
-					<p className="text-sm text-slate-400">
-						Откройте ссылку из QR-кода, который показывает{" "}
-						<code className="rounded bg-slate-800 px-1 py-0.5 text-slate-200">
-							bellhop pair
-						</code>{" "}
-						на сервере.
-					</p>
+					<>
+						<p className="text-sm text-slate-400">
+							Откройте ссылку из QR-кода, который показывает{" "}
+							<code className="rounded bg-slate-800 px-1 py-0.5 text-slate-200">
+								bellhop pair
+							</code>{" "}
+							на сервере.
+						</p>
+						<p className="text-sm text-slate-400">
+							Уже подключены?{" "}
+							<Link
+								to="/login"
+								className="text-emerald-400 underline-offset-2 hover:underline"
+							>
+								Войти по passkey
+							</Link>
+						</p>
+					</>
 				)}
 				{error === undefined ? null : (
 					<p role="alert" className="text-sm text-rose-400">

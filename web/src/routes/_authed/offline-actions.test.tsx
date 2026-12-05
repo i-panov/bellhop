@@ -101,7 +101,7 @@ function apiHandler(): FetchHandler {
 		if (url === "/api/runs/7") {
 			return jsonResponse(runningRun);
 		}
-		if (url === "/api/runs/7/log") {
+		if (url.startsWith("/api/runs/7/log")) {
 			return jsonResponse({ code: "no_log", message: "no log" }, 404);
 		}
 		if (url === "/api/docker/containers") {

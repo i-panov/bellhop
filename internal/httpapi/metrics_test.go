@@ -38,7 +38,7 @@ func newMetricsServerWith(t *testing.T, history RollupStore) (*Server, *Broker) 
 	broker := NewBroker()
 	sampler := metrics.NewSampler()
 	sampler.OnSample = func(snap metrics.Snapshot) {
-		broker.Publish(Event{Name: metricsEventName, Data: snap})
+		broker.Publish(Event{Name: MetricsEventName, Data: snap})
 	}
 
 	return New(withScriptDeps(t, Deps{
@@ -307,7 +307,7 @@ func TestMetricsStreamSendsCurrentAndBrokerEvents(t *testing.T) {
 		t.Fatalf("prelude = %q, want retry/connected lines", got)
 	}
 	current := readBlock(t, scanner)
-	if len(current) != 2 || current[0] != "event: "+metricsEventName || !strings.HasPrefix(current[1], "data: ") {
+	if len(current) != 2 || current[0] != "event: "+MetricsEventName || !strings.HasPrefix(current[1], "data: ") {
 		t.Fatalf("first frame = %q, want metrics event", current)
 	}
 	var snap metrics.Snapshot
@@ -318,9 +318,11 @@ func TestMetricsStreamSendsCurrentAndBrokerEvents(t *testing.T) {
 		t.Errorf("snapshot CPU = %v, want 12", snap.CPU)
 	}
 
+	// Событие чужого имени не должно попасть в поток метрик.
 	broker.Publish(Event{Name: "run", Data: map[string]int{"id": 3}})
-	if got := readBlock(t, scanner); len(got) == 0 || got[0] != "event: run" {
-		t.Fatalf("broker frame = %q, want run event", got)
+	broker.Publish(Event{Name: MetricsEventName, Data: metrics.Snapshot{CPU: 55}})
+	if got := readBlock(t, scanner); len(got) == 0 || got[0] != "event: "+MetricsEventName {
+		t.Fatalf("broker frame = %q, want metrics event", got)
 	}
 }
 
@@ -383,8 +385,8 @@ func TestSamplePublishesMetricsEvent(t *testing.T) {
 
 	ev := receive(t, ch)
 	cancel()
-	if ev.Name != metricsEventName {
-		t.Errorf("event name = %q, want %q", ev.Name, metricsEventName)
+	if ev.Name != MetricsEventName {
+		t.Errorf("event name = %q, want %q", ev.Name, MetricsEventName)
 	}
 	snap, ok := ev.Data.(metrics.Snapshot)
 	if !ok {

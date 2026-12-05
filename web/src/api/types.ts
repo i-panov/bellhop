@@ -11,6 +11,8 @@ export type Snapshot = {
 	swapTotal: number;
 	swapUsed: number;
 	tempC: number;
+	// tempOk === false — датчик температуры не найден: показываем «—», а не 0 °C.
+	tempOk?: boolean;
 	diskUsed: number;
 	diskTotal: number;
 	uptimeSec: number;

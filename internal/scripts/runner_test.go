@@ -428,7 +428,7 @@ func TestRunnerTruncatesLog(t *testing.T) {
 		t.Fatalf("log contains %d truncated markers, want 1", count)
 	}
 
-	if count := strings.Count(logged, "line"); count != 2 {
+	if count := strings.Count(logged, "line"); count != 1 {
 		t.Fatalf("log = %q, want only the lines that fit before the limit", logged)
 	}
 }
@@ -780,5 +780,32 @@ func TestRunnerCancelClosesPipe(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run() did not return: canceled run left the output pipe open")
+	}
+}
+
+func TestRunWithLogPathReportsPath(t *testing.T) {
+	t.Parallel()
+
+	exec := newFakeExecutor("line")
+	logDir := t.TempDir()
+	runner := scripts.NewRunner(exec, scripts.Config{LogDir: logDir})
+
+	var reported string
+
+	run, err := runner.RunWithLogPath(context.Background(),
+		scripts.Script{ID: 21, Name: "log-path"}, nil, func(path string) {
+			reported = path
+		})
+	if err != nil {
+		t.Fatalf("RunWithLogPath() error = %v", err)
+	}
+	if reported == "" || reported != run.LogPath {
+		t.Fatalf("reported log path = %q, run.LogPath = %q", reported, run.LogPath)
+	}
+	if !strings.HasPrefix(reported, logDir) {
+		t.Errorf("log path %q is outside log dir %q", reported, logDir)
+	}
+	if _, statErr := os.Stat(reported); statErr != nil {
+		t.Errorf("log file %q: %v", reported, statErr)
 	}
 }

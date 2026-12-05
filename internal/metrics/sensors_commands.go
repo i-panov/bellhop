@@ -11,10 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/net/icmp"
@@ -71,6 +71,11 @@ func (s *Sensors) PingRound(ctx context.Context) {
 
 				return
 			}
+			if errors.Is(err, errPingSocket) {
+				// Временный сбой сокета — потеря конкретной цели, а не
+				// «ICMP недоступен»: раунд продолжается.
+				s.logPingSocket(err)
+			}
 			results = append(results, PingResult{Target: target, OK: false})
 			observations = append(observations, Observation{
 				Series: "ping." + target + ".loss",
@@ -117,9 +122,16 @@ func (s *Sensors) SmartRound(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		output, err := s.runner()("smartctl", "-A", device)
+		// -n standby не раскручивает спящий диск: smartctl возвращает код с
+		// битом 2, и такой диск просто пропускается.
+		output, err := s.runner()("smartctl", "-n", "standby", "-A", device)
 		if err != nil {
-			s.logger().Warn("smartctl failed", "device", device, "error", err)
+			if errors.Is(err, errSmartStandby) {
+				continue
+			}
+			// Сбой по одному устройству (USB-мост, не-SMART mmc) не должен
+			// спамить журнал каждые пять минут.
+			s.degrade("smartctl "+device, err)
 
 			continue
 		}
@@ -184,15 +196,27 @@ func (s *Sensors) ping(ctx context.Context, target string) (time.Duration, error
 // icmpPing отправляет одно ICMP-эхо и ждёт ответ с той же случайной меткой.
 // Сначала пробуется неprivileged udp4, затем сырой ip4:icmp под root.
 func icmpPing(ctx context.Context, target string, timeout time.Duration) (time.Duration, error) {
-	destination, err := net.ResolveIPAddr("ip4", target)
+	// Резолв ограничен тем же таймаутом, что и эхо-запрос: у net.Resolver
+	// свои таймауты, и мёртвый DNS иначе задержит весь раунд.
+	resolveCtx, cancelResolve := context.WithTimeout(ctx, timeout)
+	defer cancelResolve()
+	addresses, err := net.DefaultResolver.LookupNetIP(resolveCtx, "ip4", target)
 	if err != nil {
 		return 0, fmt.Errorf("%w %q: %w", errPingResolve, target, err)
 	}
+	if len(addresses) == 0 {
+		return 0, fmt.Errorf("%w %q: no IPv4 address", errPingResolve, target)
+	}
+	destination := &net.IPAddr{IP: net.IP(addresses[0].AsSlice())}
 	connection, err := icmp.ListenPacket("udp4", "0.0.0.0")
 	if err != nil {
 		connection, err = icmp.ListenPacket("ip4:icmp", "0.0.0.0")
 		if err != nil {
-			return 0, fmt.Errorf("%w: %w", errPingUnavailable, err)
+			if isPermanentSocketError(err) {
+				return 0, fmt.Errorf("%w: %w", errPingUnavailable, err)
+			}
+
+			return 0, fmt.Errorf("%w: %w", errPingSocket, err)
 		}
 	}
 	defer func() {
@@ -315,8 +339,14 @@ func allDigits(value string) bool {
 	return true
 }
 
-// parseSMARTTemp ищет температуру в выводе smartctl -A: атрибут
-// Temperature_Celsius и строку Temperature: для NVMe.
+// smartRawField — индекс колонки RAW_VALUE в строке атрибута smartctl -A
+// (ID, NAME, FLAG, VALUE, WORST, THRESH, TYPE, UPDATED, WHEN_FAILED, RAW).
+const smartRawField = 9
+
+// parseSMARTTemp ищет температуру в текстовом выводе smartctl -A: строку
+// NVMe "Temperature..." и атрибуты с Temperature в имени (190 Airflow,
+// 194 Celsius, 231 Drive_Temperature и т. п.). Из RAW берётся первое число:
+// подзначения в скобках (Min/Max, вендорные) температурой не являются.
 func parseSMARTTemp(output []byte) (float64, bool) {
 	scanner := bufio.NewScanner(bytes.NewReader(output))
 	for scanner.Scan() {
@@ -324,21 +354,47 @@ func parseSMARTTemp(output []byte) (float64, bool) {
 		if len(fields) < 2 {
 			continue
 		}
-		for index, field := range fields {
-			switch {
-			case field == "Temperature:":
+		if strings.HasPrefix(strings.ToLower(fields[0]), "temperature") {
+			for index, field := range fields {
+				if !strings.HasSuffix(field, ":") {
+					continue
+				}
 				if value, ok := parseFirstFloat(fields[index+1:]); ok {
 					return value, true
 				}
-			case strings.HasPrefix(field, "Temperature_Celsius"):
-				if value, ok := parseLastFloat(fields[index+1:]); ok {
-					return value, true
-				}
+
+				break
 			}
+
+			continue
+		}
+		if len(fields) <= smartRawField || !strings.Contains(strings.ToLower(fields[1]), "temp") {
+			continue
+		}
+		if value, ok := parseLeadingFloat(fields[smartRawField]); ok {
+			return value, true
 		}
 	}
 
 	return 0, false
+}
+
+// parseLeadingFloat разбирает число в начале поля: "23" и "23 (0 20…)" дают 23.
+func parseLeadingFloat(field string) (float64, bool) {
+	end := 0
+	for end < len(field) &&
+		(field[end] >= '0' && field[end] <= '9' || field[end] == '.' || field[end] == '-') {
+		end++
+	}
+	if end == 0 {
+		return 0, false
+	}
+	value, err := strconv.ParseFloat(field[:end], 64)
+	if err != nil {
+		return 0, false
+	}
+
+	return value, true
 }
 
 // parseThrottled разбирает вывод vcgencmd get_throttled: throttled=0x50000.
@@ -358,19 +414,6 @@ func parseThrottled(output []byte) (float64, bool) {
 // parseFirstFloat возвращает первое поле, целиком разбираемое как число.
 func parseFirstFloat(fields []string) (float64, bool) {
 	for _, field := range fields {
-		value, err := strconv.ParseFloat(strings.TrimSpace(field), 64)
-		if err == nil {
-			return value, true
-		}
-	}
-
-	return 0, false
-}
-
-// parseLastFloat возвращает последнее поле, целиком разбираемое как число:
-// в строке атрибута smartctl температура стоит в колонке RAW.
-func parseLastFloat(fields []string) (float64, bool) {
-	for _, field := range slices.Backward(fields) {
 		value, err := strconv.ParseFloat(strings.TrimSpace(field), 64)
 		if err == nil {
 			return value, true
@@ -416,11 +459,29 @@ func (s *Sensors) logMissingOnce(kind string, flag *bool) {
 func (s *Sensors) logPingUnavailable(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.icmpUnavailable {
+	if !s.pingWarnedAt.IsZero() && time.Since(s.pingWarnedAt) < time.Hour {
 		return
 	}
-	s.icmpUnavailable = true
+	s.pingWarnedAt = time.Now()
 	s.logger().Warn("ping disabled: icmp socket unavailable", "error", err)
+}
+
+// logPingSocket пишет о временном сбое сокета не чаще раза в час.
+func (s *Sensors) logPingSocket(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.socketWarnedAt.IsZero() && time.Since(s.socketWarnedAt) < time.Hour {
+		return
+	}
+	s.socketWarnedAt = time.Now()
+	s.logger().Warn("ping socket error", "error", err)
+}
+
+// isPermanentSocketError отличает отсутствие прав/поддержки ICMP от
+// временных сбоев вроде исчерпанных дескрипторов.
+func isPermanentSocketError(err error) bool {
+	return errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) ||
+		errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EPROTONOSUPPORT)
 }
 
 // execRunner выполняет команду с таймаутом и возвращает stdout.
@@ -433,8 +494,16 @@ func execRunner(name string, args ...string) ([]byte, error) {
 		// smartctl возвращает ненулевой код и при валидном выводе (например,
 		// при сработавшем атрибуте), поэтому stdout важнее кода возврата.
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && len(output) > 0 {
-			return output, nil
+		if errors.As(err, &exitErr) {
+			if name == "smartctl" && exitErr.ExitCode()&2 != 0 {
+				return output, errSmartStandby
+			}
+			if len(output) > 0 {
+				return output, nil
+			}
+			if stderr := strings.TrimSpace(string(exitErr.Stderr)); stderr != "" {
+				return nil, fmt.Errorf("run %s: %w: %s", name, err, stderr)
+			}
 		}
 
 		return nil, fmt.Errorf("run %s: %w", name, err)

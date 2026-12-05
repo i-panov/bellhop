@@ -30,8 +30,6 @@ const (
 	maxDockerLogTail = 2000
 	// dockerReplayLines — сколько строк повторяется при подключении к потоку.
 	dockerReplayLines = 100
-	// dockerTopicPrefix — префикс темы логов контейнера: "container:<id>".
-	dockerTopicPrefix = "container:"
 	// dockerLogLineMax — предел длины одной строки лога.
 	dockerLogLineMax = 1 << 20
 )
@@ -155,18 +153,16 @@ func (srv *Server) dockerLogSnapshot(ctx context.Context, id string, tail int) (
 	return srv.deps.Docker.Logs(ctx, id, tail)
 }
 
-// dockerLogEvents превращает поток логов в события line и публикует их в тему
-// контейнера. Канал закрывается на конце потока, то есть на выходе контейнера.
+// dockerLogEvents превращает поток логов в события line. Канал закрывается на
+// конце потока, то есть на выходе контейнера.
 func (srv *Server) dockerLogEvents(ctx context.Context, id string, reader io.ReadCloser) <-chan Event {
 	events := make(chan Event, brokerBuffer)
-	topic := dockerTopic(id)
 	go func() {
 		defer close(events)
 		scanner := bufio.NewScanner(reader)
 		scanner.Buffer(make([]byte, 64<<10), dockerLogLineMax)
 		for scanner.Scan() {
 			event := Event{Name: eventLine, Data: lineBody{Line: scanner.Text()}}
-			srv.deps.Broker.PublishTopic(topic, event)
 			select {
 			case events <- event:
 			case <-ctx.Done():
@@ -207,9 +203,4 @@ func parseDockerTail(raw string) int {
 	}
 
 	return min(max(tail, minDockerLogTail), maxDockerLogTail)
-}
-
-// dockerTopic возвращает тему SSE логов контейнера.
-func dockerTopic(id string) string {
-	return dockerTopicPrefix + id
 }

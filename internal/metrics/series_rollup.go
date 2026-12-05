@@ -16,10 +16,13 @@ type SeriesSample struct {
 	Max    float64
 }
 
-// Observation — одно наблюдение серии на текущем тике опроса.
+// Observation — одно наблюдение серии. At — время измерения: медленные
+// коллекторы (ping, SMART, vcgencmd) опрашиваются реже тика сэмплера, и бакет
+// истории должен строиться по их времени, а не по времени следующего Tick.
 type Observation struct {
 	Series string
 	Value  float64
+	At     time.Time
 }
 
 // seriesBucket — открытый бакет одной серии одного разрешения.
@@ -90,7 +93,11 @@ func (rp *SeriesRolluper) Add(now time.Time, observations []Observation) []Serie
 		if observation.Series == "" {
 			continue
 		}
-		closed = append(closed, rp.addObservation(observation, seconds)...)
+		observationSeconds := seconds
+		if !observation.At.IsZero() {
+			observationSeconds = observation.At.Unix()
+		}
+		closed = append(closed, rp.addObservation(observation, observationSeconds)...)
 	}
 
 	return sortSeriesSamples(closed)

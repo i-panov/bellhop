@@ -413,7 +413,7 @@ func TestPasskeyUnavailableWithNilWebAuthn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPairToken() error = %v", err)
 	}
-	sessionToken, _, err := mgr.Exchange(t.Context(), pairToken, "iPhone", "127.0.0.1")
+	sessionToken, _, err := mgr.Exchange(t.Context(), pairToken, "iPhone")
 	if err != nil {
 		t.Fatalf("Exchange() error = %v", err)
 	}

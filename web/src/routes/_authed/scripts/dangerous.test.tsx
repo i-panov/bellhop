@@ -108,7 +108,7 @@ function createServer(options: ServerOptions = {}) {
 		if (url === "/api/runs/7") {
 			return jsonResponse(runningRun);
 		}
-		if (url === "/api/runs/7/log") {
+		if (url.startsWith("/api/runs/7/log")) {
 			return jsonResponse({ code: "no_log", message: "no log" }, 404);
 		}
 		return jsonResponse({ code: "not_found", message: "not found" }, 404);
@@ -212,7 +212,7 @@ describe("dangerous script run", () => {
 			if (url === "/api/runs/7") {
 				return jsonResponse(runningRun);
 			}
-			if (url === "/api/runs/7/log") {
+			if (url.startsWith("/api/runs/7/log")) {
 				return jsonResponse({ code: "no_log", message: "no log" }, 404);
 			}
 			return jsonResponse({ code: "not_found", message: "not found" }, 404);

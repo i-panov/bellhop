@@ -284,9 +284,9 @@ func TestSensorsSmartAndPiFromRunner(t *testing.T) {
 		switch {
 		case name == "vcgencmd":
 			return []byte("throttled=0x50005\n"), nil
-		case len(args) == 2 && args[1] == "/dev/sda":
+		case len(args) > 0 && args[len(args)-1] == "/dev/sda":
 			return []byte("194 Temperature_Celsius 0x0022 100 100 000 Old_age Always - 38\n"), nil
-		case len(args) == 2 && args[1] == "/dev/nvme0n1":
+		case len(args) > 0 && args[len(args)-1] == "/dev/nvme0n1":
 			return []byte("Temperature:                        41 Celsius\n"), nil
 		default:
 			return nil, errUnexpectedCommand
@@ -370,4 +370,51 @@ func hasSeriesValue(observations []metrics.Observation, series string, value flo
 	}
 
 	return false
+}
+
+func TestSensorsKeepsDuplicateHwmonChips(t *testing.T) {
+	t.Parallel()
+
+	sensors, sysRoot, _ := quietSensors(t)
+	for _, chip := range []struct{ dir, temp string }{
+		{dir: "hwmon0", temp: "41000"},
+		{dir: "hwmon1", temp: "45000"},
+	} {
+		writeFixture(t, sysRoot, "class/hwmon/"+chip.dir+"/name", "nvme\n")
+		writeFixture(t, sysRoot, "class/hwmon/"+chip.dir+"/temp1_input", chip.temp+"\n")
+		writeFixture(t, sysRoot, "class/hwmon/"+chip.dir+"/temp1_label", "Composite\n")
+	}
+
+	sensors.Tick(sensorBase)
+	temperatures := sensors.Snapshot().Temperatures
+	if len(temperatures) != 2 {
+		t.Fatalf("temperatures = %+v, want two sensors", temperatures)
+	}
+	values := make(map[string]float64, len(temperatures))
+	for _, item := range temperatures {
+		values[item.Series] = item.Value
+	}
+	if values["temp.nvme.Composite"] != 41 || values["temp.nvme.Composite@hwmon1"] != 45 {
+		t.Errorf("series = %+v, want both hwmon chips", values)
+	}
+}
+
+func TestSensorsSkipsEphemeralInterfaces(t *testing.T) {
+	t.Parallel()
+
+	sensors, _, procRoot := quietSensors(t)
+	writeFixture(t, procRoot, "net/dev",
+		headerNetDev+netDevLine("eth0", 100, 100)+netDevLine("veth1234", 500, 500))
+	sensors.Tick(sensorBase)
+
+	network := sensors.Snapshot().Network
+	if len(network) != 1 || network[0].Iface != "eth0" {
+		t.Fatalf("network = %+v, want only eth0", network)
+	}
+	observations := sensors.Tick(sensorBase.Add(time.Second))
+	for _, observation := range observations {
+		if strings.Contains(observation.Series, "veth1234") {
+			t.Errorf("ephemeral interface leaked into history: %+v", observation)
+		}
+	}
 }

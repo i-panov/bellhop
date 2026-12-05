@@ -488,6 +488,17 @@ func TestRunLogDownload(t *testing.T) {
 		t.Errorf("log body = %q, want alpha/beta", body)
 	}
 
+	partial := doScriptRequest(t, srv.Handler(), http.MethodGet,
+		"/api/runs/"+strconv.FormatInt(runID, 10)+"/log?tail=1", "")
+	if partial.Code != http.StatusOK || partial.Body.String() != "beta\n" {
+		t.Errorf("tail log = %d %q, want 200 and beta", partial.Code, partial.Body.String())
+	}
+	badTail := doScriptRequest(t, srv.Handler(), http.MethodGet,
+		"/api/runs/"+strconv.FormatInt(runID, 10)+"/log?tail=x", "")
+	if badTail.Code != http.StatusBadRequest {
+		t.Errorf("bad tail status = %d, want 400", badTail.Code)
+	}
+
 	missing := doScriptRequest(t, srv.Handler(), http.MethodGet, "/api/runs/99999/log", "")
 	if missing.Code != http.StatusNotFound {
 		t.Errorf("unknown run log status = %d, want 404", missing.Code)

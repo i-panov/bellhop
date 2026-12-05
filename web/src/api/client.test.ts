@@ -179,12 +179,13 @@ describe("humanizeError", () => {
 			],
 			[
 				new ApiError(502, "docker_logs", "docker failed"),
-				"Docker: действие не удалось",
+				"Docker: не удалось прочитать журнал",
 			],
 			[
 				new ApiError(404, "docker_container", "missing"),
-				"Docker: действие не удалось",
+				"Docker: контейнер не найден",
 			],
+			[new ApiError(503, "docker_unavailable", "down"), "Docker недоступен"],
 			[new ApiError(422, "bad_action", "bad action"), "Неизвестное действие"],
 		];
 		for (const [error, message] of cases) {

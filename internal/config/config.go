@@ -58,7 +58,6 @@ const (
 	maxHostnameLabelLen = 63
 	defaultListen       = "127.0.0.1:8080"
 	defaultDataDir      = "/var/lib/bellhop"
-	defaultScriptRoots  = "/home/ilya/scripts"
 	defaultDockerHost   = "unix:///var/run/docker.sock"
 	defaultRunPath      = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 	defaultRunHome      = "/root"
@@ -85,7 +84,7 @@ func Load() (Config, error) {
 	if cfg.TrustProxy, err = envBool("BELLHOP_TRUST_PROXY", true); err != nil {
 		return Config{}, err
 	}
-	if cfg.ScriptRoots, err = splitList(env("BELLHOP_SCRIPT_ROOTS", defaultScriptRoots)); err != nil {
+	if cfg.ScriptRoots, err = splitList(env("BELLHOP_SCRIPT_ROOTS", "")); err != nil {
 		return Config{}, err
 	}
 	if cfg.PairTTL, err = envDuration("BELLHOP_PAIR_TTL", 10*time.Minute); err != nil {
@@ -156,6 +155,14 @@ func (cfg *Config) validate() error {
 	if parsed.User != nil {
 		return fmt.Errorf("%w: BELLHOP_PUBLIC_URL must not contain credentials", errs.ErrInvalid)
 	}
+	// Path сломал бы origin WebAuthn (браузер сравнивает его без пути), а
+	// query/fragment — ссылку пейринга.
+	if parsed.Path != "" && parsed.Path != "/" {
+		return fmt.Errorf("%w: BELLHOP_PUBLIC_URL must not contain a path, got %q", errs.ErrInvalid, parsed.Path)
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("%w: BELLHOP_PUBLIC_URL must not contain a query or fragment", errs.ErrInvalid)
+	}
 	// http допустим только для loopback: это локальный режим демонстрации, где
 	// браузер считает такой origin защищённым и без TLS.
 	if parsed.Scheme != "https" {
@@ -187,6 +194,9 @@ func (cfg *Config) validate() error {
 	}
 	if err := cfg.validatePingTargets(); err != nil {
 		return err
+	}
+	if len(cfg.ScriptRoots) == 0 {
+		return fmt.Errorf("%w: BELLHOP_SCRIPT_ROOTS is required", errs.ErrInvalid)
 	}
 	if err := requireAbs("BELLHOP_DATA_DIR", cfg.DataDir); err != nil {
 		return err
@@ -291,8 +301,8 @@ func (cfg *Config) validatePingTargets() error {
 	}
 	for _, target := range cfg.PingTargets {
 		if !validPingTarget(target) {
-			return fmt.Errorf("%w: BELLHOP_PING_TARGETS entry %q is not a hostname or IP address",
-				errs.ErrInvalid, target)
+			return fmt.Errorf("%w: BELLHOP_PING_TARGETS entry %q is not an IPv4 address or hostname "+
+				"(ICMPv6 is not supported)", errs.ErrInvalid, target)
 		}
 	}
 
@@ -302,8 +312,10 @@ func (cfg *Config) validatePingTargets() error {
 // validPingTarget допускает IP-адрес или DNS-имя из букв, цифр, дефисов и
 // точек; порт и путь здесь запрещены.
 func validPingTarget(target string) bool {
-	if net.ParseIP(target) != nil {
-		return true
+	if ip := net.ParseIP(target); ip != nil {
+		// Опрос ICMP реализован только для IPv4: IPv6-литерал прошёл бы
+		// валидацию, но цель вечно показывала бы «нет ответа».
+		return ip.To4() != nil
 	}
 	if target == "" || len(target) > maxHostnameLen {
 		return false

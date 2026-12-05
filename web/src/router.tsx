@@ -2,7 +2,6 @@ import { createRouter, type RouterHistory } from "@tanstack/react-router";
 
 import { setUnauthorizedHandler } from "./api/client";
 import { invalidateSession } from "./api/session";
-import type { Session } from "./api/types";
 import { routeTree } from "./routeTree.gen";
 
 // createAppRouter — единственная точка создания роутера: приложение
@@ -11,7 +10,6 @@ export function createAppRouter(history?: RouterHistory) {
 	const router = createRouter({
 		routeTree,
 		history,
-		context: { session: undefined as Session | undefined },
 	});
 
 	setUnauthorizedHandler(() => {

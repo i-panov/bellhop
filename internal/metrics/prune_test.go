@@ -23,7 +23,16 @@ type fakePruner struct {
 	mu      sync.Mutex
 	calls   []pruneCall
 	errs    map[int64]error
+	newest  map[int64]int64
 	removed int64
+}
+
+// NewestSampleTs возвращает заданное время последней точки (0 по умолчанию).
+func (fake *fakePruner) NewestSampleTs(_ context.Context, res int64) (int64, error) {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+
+	return fake.newest[res], nil
 }
 
 // PruneSamples записывает вызов и возвращает заданный результат.
@@ -75,6 +84,26 @@ func TestPruneTiersOneCallPerTier(t *testing.T) {
 			t.Errorf("call[%d] = res %d before %d, want res %d before %d",
 				index, call.res, call.before, tiers[index].Res, want)
 		}
+	}
+}
+
+func TestPruneTiersAnchorsOnNewestSample(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, time.January, 2, 3, 0, 0, 0, time.UTC)
+	newest := now.Add(-time.Hour).Unix()
+	pruner := &fakePruner{newest: map[int64]int64{Res10s: newest}}
+	tiers := testTiers()
+
+	pruneTiers(context.Background(), pruner, tiers, map[int64]int64{}, now, slog.Default())
+
+	calls := pruner.snapshot()
+	if len(calls) == 0 || calls[0].res != Res10s {
+		t.Fatalf("calls = %+v, want the 10s tier first", calls)
+	}
+	want := time.Unix(newest, 0).Add(-tiers[0].Retention).Unix()
+	if calls[0].before != want {
+		t.Errorf("before = %d, want %d (anchored on the newest sample)", calls[0].before, want)
 	}
 }
 

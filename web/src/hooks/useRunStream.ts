@@ -119,6 +119,18 @@ export function useRunStream(runId: number): {
 		};
 	}, [reload]);
 
+	// done авторитетен, а line может быть потерян при переполнении буфера
+	// подписчика: после завершения перечитываем журнал целиком.
+	useEffect(() => {
+		if (done === null) {
+			return;
+		}
+		const task = async () => {
+			await loadTail();
+		};
+		void task();
+	}, [done, loadTail]);
+
 	const { status } = useSSE<{ line?: string }>(`/api/stream/runs/${runId}`, {
 		// Терминальный запуск не подписываем: повторов не будет.
 		enabled: ready && done === null,

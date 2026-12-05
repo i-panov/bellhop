@@ -526,7 +526,7 @@ describe("dashboard", () => {
 		expect(screen.getByRole("button", { name: "Обновить" })).not.toBeDisabled();
 	});
 
-	it("shows the waiting state until the first snapshot arrives", async () => {
+	it("shows an error with retry instead of an endless waiting skeleton", async () => {
 		stubFetch(
 			dashboardFetch({
 				latest: jsonResponse({ code: "internal", message: "boom" }, 500),
@@ -534,7 +534,10 @@ describe("dashboard", () => {
 		);
 		await renderAt("/");
 
-		expect(await screen.findByText("Жду первые замеры…")).toBeInTheDocument();
-		expect(screen.getByTestId("metrics-skeleton")).toBeInTheDocument();
+		expect(await screen.findByText("Сервер недоступен")).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Повторить" }),
+		).toBeInTheDocument();
+		expect(screen.queryByTestId("metrics-skeleton")).not.toBeInTheDocument();
 	});
 });
