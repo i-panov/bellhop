@@ -123,8 +123,9 @@ func (s *Sensors) SmartRound(ctx context.Context) {
 			return
 		}
 		// -n standby не раскручивает спящий диск: smartctl возвращает код с
-		// битом 2, и такой диск просто пропускается.
-		output, err := s.runner()("smartctl", "-n", "standby", "-A", device)
+		// битом 2, и такой диск просто пропускается. -i даёт модель,
+		// серийник и тип (SSD/HDD) в том же вызове, что и температуры.
+		output, err := s.runner()("smartctl", "-n", "standby", "-i", "-A", device)
 		if err != nil {
 			if errors.Is(err, errSmartStandby) {
 				continue
@@ -139,7 +140,19 @@ func (s *Sensors) SmartRound(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		results = append(results, SmartTemp{Device: device, TempC: temperature})
+		info := parseSMARTInfo(output)
+		label := s.SMARTLabels[info.serial]
+		if label == "" {
+			label = s.SMARTLabels[device]
+		}
+		results = append(results, SmartTemp{
+			Device: device,
+			TempC:  temperature,
+			Serial: info.serial,
+			Model:  info.model,
+			Kind:   info.kind,
+			Label:  label,
+		})
 		observations = append(observations, Observation{
 			Series: "smart." + device + ".temp_c",
 			Value:  temperature,
@@ -510,4 +523,43 @@ func execRunner(name string, args ...string) ([]byte, error) {
 	}
 
 	return output, nil
+}
+
+// smartInfo — модель, серийник и тип накопителя из smartctl -i.
+type smartInfo struct {
+	serial string
+	model  string
+	kind   string
+}
+
+// parseSMARTInfo разбирает секцию INFORMATION: Rotation Rate «Solid State
+// Device» даёт ssd, «5400 rpm» — hdd. Неизвестный тип остаётся unknown.
+func parseSMARTInfo(output []byte) smartInfo {
+	info := smartInfo{kind: "unknown"}
+	scanner := bufio.NewScanner(bytes.NewReader(output))
+	for scanner.Scan() {
+		key, value, found := strings.Cut(scanner.Text(), ":")
+		if !found {
+			continue
+		}
+		key = strings.ToLower(strings.TrimSpace(key))
+		value = strings.TrimSpace(value)
+		switch key {
+		case "serial number":
+			info.serial = value
+		case "device model", "model number", "product":
+			if info.model == "" {
+				info.model = value
+			}
+		case "rotation rate":
+			switch {
+			case strings.Contains(strings.ToLower(value), "solid state"):
+				info.kind = "ssd"
+			case strings.Contains(strings.ToLower(value), "rpm"):
+				info.kind = "hdd"
+			}
+		}
+	}
+
+	return info
 }

@@ -285,9 +285,9 @@ func TestSensorsSmartAndPiFromRunner(t *testing.T) {
 		case name == "vcgencmd":
 			return []byte("throttled=0x50005\n"), nil
 		case len(args) > 0 && args[len(args)-1] == "/dev/sda":
-			return []byte("194 Temperature_Celsius 0x0022 100 100 000 Old_age Always - 38\n"), nil
+			return []byte("Device Model:     SSP10 512GB\nSerial Number:    SER-1\nRotation Rate:    Solid State Device\n194 Temperature_Celsius 0x0022 100 100 000 Old_age Always - 38\n"), nil
 		case len(args) > 0 && args[len(args)-1] == "/dev/nvme0n1":
-			return []byte("Temperature:                        41 Celsius\n"), nil
+			return []byte("Model Number:     NVME-1\nSerial Number:    SER-2\nTemperature:                        41 Celsius\n"), nil
 		default:
 			return nil, errUnexpectedCommand
 		}
@@ -295,6 +295,7 @@ func TestSensorsSmartAndPiFromRunner(t *testing.T) {
 	sensors.LookPath = func(name string) (string, error) {
 		return "/usr/bin/" + name, nil
 	}
+	sensors.SMARTLabels = map[string]string{"SER-1": "Система · SSD"}
 
 	sensors.SmartRound(t.Context())
 	sensors.PiRound(t.Context())
@@ -302,6 +303,13 @@ func TestSensorsSmartAndPiFromRunner(t *testing.T) {
 	smart := sensors.Snapshot().Smart
 	if len(smart) != 2 || smart[0].Device != "/dev/sda" || smart[0].TempC != 38 {
 		t.Fatalf("smart = %+v, want /dev/sda 38 and /dev/nvme0n1 41", smart)
+	}
+	if smart[0].Label != "Система · SSD" || smart[0].Model != "SSP10 512GB" ||
+		smart[0].Kind != "ssd" || smart[0].Serial != "SER-1" {
+		t.Errorf("smart[0] metadata = %+v", smart[0])
+	}
+	if smart[1].Kind != "unknown" || smart[1].Model != "NVME-1" {
+		t.Errorf("smart[1] metadata = %+v", smart[1])
 	}
 	if smart[1].Device != "/dev/nvme0n1" || smart[1].TempC != 41 {
 		t.Errorf("smart[1] = %+v, want /dev/nvme0n1 41", smart[1])

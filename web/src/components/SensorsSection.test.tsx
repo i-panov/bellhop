@@ -27,7 +27,7 @@ const snapshot: SensorsSnapshot = {
 		{ target: "1.1.1.1", rttMs: 12.5, ok: true },
 		{ target: "8.8.8.8", rttMs: 0, ok: false },
 	],
-	smart: [{ device: "/dev/sda", tempC: 38 }],
+	smart: [{ device: "/dev/sda", tempC: 38, kind: "ssd" }],
 	pi: { throttled: 0x50_004 },
 };
 

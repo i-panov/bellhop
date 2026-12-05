@@ -17,7 +17,7 @@ const snapshot: SensorsSnapshot = {
 	network: [{ iface: "eth0", rxBps: 2000, txBps: 2000 }],
 	disks: [{ mount: "/", usedBytes: 22_560_768, totalBytes: 6_209_245_184 }],
 	pings: [{ target: "1.1.1.1", rttMs: 12.5, ok: true }],
-	smart: [{ device: "/dev/sda", tempC: 38 }],
+	smart: [{ device: "/dev/sda", tempC: 38, kind: "ssd" }],
 	pi: { throttled: 0 },
 };
 

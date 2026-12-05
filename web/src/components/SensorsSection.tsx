@@ -225,25 +225,47 @@ function PingList({ items }: { items: SensorPing[] }) {
 	);
 }
 
+const smartKindLabels = new Map<string, string>([
+	["ssd", "SSD"],
+	["hdd", "HDD"],
+	["unknown", "SMART"],
+]);
+
+function smartKindLabel(kind: string): string {
+	return smartKindLabels.get(kind) ?? "SMART";
+}
+
 function SmartList({ items }: { items: SensorSmart[] }) {
 	if (items.length === 0) {
 		return <p className={emptyClass}>SMART-датчиков нет</p>;
 	}
 	return (
-		<ul className="space-y-1">
-			{items.map((smart) => (
-				<li
-					key={smart.device}
-					className="flex items-center justify-between gap-2 text-xs"
-				>
-					<span className="truncate font-mono text-slate-300">
-						{smart.device}
-					</span>
-					<span className="tabular-nums text-slate-400">
-						{formatNumber(smart.tempC, 1)} °C
-					</span>
-				</li>
-			))}
+		<ul className="space-y-2">
+			{items.map((smart) => {
+				const title = smart.label ?? smart.model ?? smart.device;
+				const details = [
+					smartKindLabel(smart.kind),
+					smart.device,
+					smart.label === undefined ? smart.model : undefined,
+				]
+					.filter((part): part is string => part !== undefined && part !== "")
+					.join(" · ");
+				return (
+					<li
+						key={smart.device}
+						className="flex items-start justify-between gap-2 text-xs"
+						title={[smart.model, smart.serial].filter(Boolean).join(" · ")}
+					>
+						<div className="min-w-0">
+							<p className="truncate text-slate-300">{title}</p>
+							<p className="truncate text-[11px] text-slate-500">{details}</p>
+						</div>
+						<span className="shrink-0 tabular-nums text-slate-400">
+							{formatNumber(smart.tempC, 1)} °C
+						</span>
+					</li>
+				);
+			})}
 		</ul>
 	);
 }

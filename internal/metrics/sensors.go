@@ -55,6 +55,13 @@ type PingResult struct {
 type SmartTemp struct {
 	Device string  `json:"device"`
 	TempC  float64 `json:"tempC"`
+	// Serial — серийный номер, Model — модель из smartctl -i.
+	Serial string `json:"serial,omitempty"`
+	Model  string `json:"model,omitempty"`
+	// Kind — ssd, hdd или unknown.
+	Kind string `json:"kind"`
+	// Label — подпись из sensors.smart.labels.
+	Label string `json:"label,omitempty"`
 }
 
 // PiState — состояние Raspberry Pi по данным vcgencmd.
@@ -164,6 +171,8 @@ type Sensors struct {
 	PingTimeout time.Duration
 	// SMARTEnabled включает опрос smartctl.
 	SMARTEnabled bool
+	// SMARTLabels — подписи накопителей по серийнику или пути устройства.
+	SMARTLabels map[string]string
 
 	mu             sync.Mutex
 	latest         SensorSnapshot
@@ -186,6 +195,7 @@ func NewSensors() *Sensors {
 		ProcRoot:     defaultProcRoot,
 		PingTimeout:  defaultPingTimeout,
 		SMARTEnabled: true,
+		SMARTLabels:  map[string]string{},
 		latest: SensorSnapshot{
 			Temperatures: []Temperature{},
 			Network:      []NetworkRate{},

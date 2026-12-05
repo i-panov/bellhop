@@ -118,6 +118,7 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 		sensors = metrics.NewSensors()
 		sensors.PingTargets = cfg.PingTargets
 		sensors.SMARTEnabled = cfg.SMARTEnabled
+		sensors.SMARTLabels = cfg.SMARTLabels
 		sampler.Sensors = sensors
 		sampler.SeriesRolluper = metrics.NewSeriesRolluper()
 		sampler.SeriesStore = st

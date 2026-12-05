@@ -47,6 +47,8 @@ type Config struct {
 	SensorsEnabled bool
 	// SMARTEnabled включает опрос smartctl (если он есть в PATH).
 	SMARTEnabled bool
+	// SMARTLabels — подписи накопителей по серийнику или пути устройства.
+	SMARTLabels map[string]string
 	// PingTargets — явные цели ping; пусто означает шлюз по умолчанию и
 	// 1.1.1.1.
 	PingTargets []string
@@ -110,6 +112,9 @@ type fileConfig struct {
 		Enabled      *bool    `yaml:"enabled"`
 		SMARTEnabled *bool    `yaml:"smart_enabled"`
 		PingTargets  []string `yaml:"ping_targets"`
+		Smart        *struct {
+			Labels map[string]string `yaml:"labels"`
+		} `yaml:"smart"`
 	} `yaml:"sensors"`
 
 	Processes *struct {
@@ -204,6 +209,12 @@ func Load(path string) (Config, error) {
 		overrideBool(&cfg.SensorsEnabled, raw.Sensors.Enabled)
 		overrideBool(&cfg.SMARTEnabled, raw.Sensors.SMARTEnabled)
 		cfg.PingTargets = append([]string(nil), raw.Sensors.PingTargets...)
+		if raw.Sensors.Smart != nil {
+			cfg.SMARTLabels = make(map[string]string, len(raw.Sensors.Smart.Labels))
+			for key, value := range raw.Sensors.Smart.Labels {
+				cfg.SMARTLabels[key] = value
+			}
+		}
 	}
 	if raw.Processes != nil {
 		cfg.KillableProcs = append([]string(nil), raw.Processes.Killable...)
@@ -318,6 +329,17 @@ func (cfg *Config) validate() error {
 	}
 	if err := requireAbs("run.home", cfg.RunHome); err != nil {
 		return err
+	}
+	for key, label := range cfg.SMARTLabels {
+		if strings.TrimSpace(key) == "" {
+			return fmt.Errorf("%w: sensors.smart.labels has an empty device key", errs.ErrInvalid)
+		}
+		if strings.ContainsRune(key, 0) {
+			return fmt.Errorf("%w: sensors.smart.labels key %q contains NUL", errs.ErrInvalid, key)
+		}
+		if strings.TrimSpace(label) == "" {
+			return fmt.Errorf("%w: sensors.smart.labels[%q] is empty", errs.ErrInvalid, key)
+		}
 	}
 	for _, proc := range cfg.KillableProcs {
 		if strings.TrimSpace(proc) == "" {

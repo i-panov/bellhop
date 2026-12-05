@@ -267,3 +267,26 @@ func TestLoadRejectsShortsessionTTL(t *testing.T) {
 		t.Fatalf("Load() error = %v, want session TTL error", err)
 	}
 }
+
+func TestLoadSMARTLabels(t *testing.T) {
+	t.Parallel()
+
+	body := baseConfig(t, "sensors:\n  smart:\n    labels:\n      SER-1: Система · SSD\n      /dev/sdb: Медиа · HDD\n")
+	cfg, err := config.Load(writeConfig(t, body))
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.SMARTLabels["SER-1"] != "Система · SSD" || cfg.SMARTLabels["/dev/sdb"] != "Медиа · HDD" {
+		t.Errorf("SMARTLabels = %v", cfg.SMARTLabels)
+	}
+}
+
+func TestLoadRejectsEmptySMARTLabel(t *testing.T) {
+	t.Parallel()
+
+	body := baseConfig(t, "sensors:\n  smart:\n    labels:\n      SER-1: ''\n")
+	_, err := config.Load(writeConfig(t, body))
+	if err == nil {
+		t.Fatal("Load() error = nil, want empty label error")
+	}
+}

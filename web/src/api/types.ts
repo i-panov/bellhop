@@ -183,6 +183,10 @@ export type SensorPing = {
 export type SensorSmart = {
 	device: string;
 	tempC: number;
+	serial?: string;
+	model?: string;
+	kind: "ssd" | "hdd" | "unknown";
+	label?: string;
 };
 
 // SensorsSnapshot — снимок всех датчиков. Массивы всегда приходят (пустые, если
