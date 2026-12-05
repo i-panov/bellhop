@@ -26,19 +26,15 @@ export function mapPasskeyProblem(cause: unknown): PasskeyRequiredError | null {
 }
 
 /**
- * confirmDangerous — единственная точка опасного запуска после модалки с
- * вводом имени. Действие идёт через usePasskey().withStepUp: 403
- * step_up_required лечится церемонией passkey и ровно одним повтором.
- * Отсутствие passkey превращаем в понятную подсказку вместо общего текста.
+ * confirmDangerous — единственная точка опасного запуска после модалки.
+ * Действие идёт через usePasskey().withStepUp: 403 step_up_required лечится
+ * церемонией passkey и ровно одним повтором. Отсутствие passkey превращаем в
+ * понятную подсказку вместо общего текста.
  */
 export async function confirmDangerous<T>(
-	name: string,
 	stepUp: StepUp,
 	run: () => Promise<T>,
 ): Promise<T> {
-	if (name.trim() === "") {
-		throw new Error("Имя скрипта не подтверждено");
-	}
 	try {
 		return await stepUp(run);
 	} catch (cause) {

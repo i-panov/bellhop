@@ -149,12 +149,7 @@ afterEach(() => {
 async function confirmDangerousRun() {
 	fireEvent.click(await screen.findByRole("button", { name: "Запустить" }));
 	const dialog = await screen.findByRole("dialog");
-	fireEvent.change(within(dialog).getByLabelText("Введите имя «Опасный»"), {
-		target: { value: "Опасный" },
-	});
-	const confirm = within(dialog).getByRole("button", { name: "Запустить" });
-	await waitFor(() => expect(confirm).toBeEnabled());
-	fireEvent.click(confirm);
+	fireEvent.click(within(dialog).getByRole("button", { name: "Запустить" }));
 }
 
 describe("dangerous script run", () => {

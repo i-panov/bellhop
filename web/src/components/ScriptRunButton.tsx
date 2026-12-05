@@ -19,8 +19,8 @@ export type ScriptRunButtonProps = {
 };
 
 /**
- * ScriptRunButton запускает скрипт: модалка для require_confirm, ввод имени
- * для dangerous, переход в живой журнал запуска. Обработка 409 already_running
+ * ScriptRunButton запускает скрипт: модалка для require_confirm, passkey для
+ * dangerous, переход в живой журнал запуска. Обработка 409 already_running
  * живёт здесь же — экраны список/детали просто ставят кнопку.
  */
 export function ScriptRunButton({ script }: ScriptRunButtonProps) {
@@ -44,7 +44,7 @@ export function ScriptRunButton({ script }: ScriptRunButtonProps) {
 			// Опасный запуск идёт через step-up; обычный — напрямую и без
 			// passkey-церемонии.
 			const result = script.dangerous
-				? await confirmDangerous(script.name, withStepUp, run)
+				? await confirmDangerous(withStepUp, run)
 				: await run();
 			const { runId } = result;
 			setConfirming(false);
@@ -126,11 +126,9 @@ export function ScriptRunButton({ script }: ScriptRunButtonProps) {
 				title={`Запустить «${script.name}»?`}
 				description={
 					script.dangerous
-						? "Опасный скрипт выполнится на сервере. Введите имя, чтобы подтвердить запуск."
+						? "Опасный скрипт выполнится на сервере. Подтвердите запуск passkey."
 						: "Скрипт выполнится на сервере. Подтвердите запуск."
 				}
-				requireText={script.dangerous ? script.name : undefined}
-				requireTextLabel={`Введите имя «${script.name}»`}
 				confirmLabel="Запустить"
 				busy={pending}
 				onCancel={() => {

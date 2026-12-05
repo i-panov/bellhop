@@ -132,13 +132,6 @@ describe("scripts list", () => {
 		const confirm = within(dialog).getByRole("button", {
 			name: "Запустить",
 		});
-		expect(confirm).toBeDisabled();
-
-		const input = within(dialog).getByLabelText("Введите имя «Бэкап»");
-		fireEvent.change(input, { target: { value: "Бэкап " } });
-		expect(confirm).toBeDisabled();
-
-		fireEvent.change(input, { target: { value: "Бэкап" } });
 		expect(confirm).toBeEnabled();
 
 		fireEvent.click(confirm);

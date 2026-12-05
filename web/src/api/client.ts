@@ -50,7 +50,7 @@ const knownErrors = new Map<string, string>([
 	["not_active", "Запуск уже завершён"],
 	["body_too_large", "Слишком большой запрос"],
 	["too_many_runs", "Слишком много запусков одновременно"],
-	["step_up_required", "Требуется подтверждение биометрией"],
+	["step_up_required", "Нужно подтвердить действие passkey"],
 	["passkey_unavailable", "Passkey доступны только по HTTPS на домене"],
 	["no_passkey", "Сначала добавьте passkey на это устройство"],
 	["push_unavailable", "Уведомления отключены на сервере"],

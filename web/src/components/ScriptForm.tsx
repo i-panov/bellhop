@@ -216,7 +216,7 @@ function FlagsFields({ values, onChange }: FieldsProps) {
 				onChange={(checked) => onChange({ requireConfirm: checked })}
 			/>
 			<CheckboxField
-				label="Опасный скрипт: ввод имени и step-up"
+				label="Опасный скрипт: спрашивать passkey перед запуском"
 				checked={values.dangerous}
 				onChange={(checked) => onChange({ dangerous: checked })}
 			/>

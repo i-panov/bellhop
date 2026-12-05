@@ -1,5 +1,4 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useId, useState } from "react";
 
 export type ConfirmDialogProps = {
 	open: boolean;
@@ -9,9 +8,6 @@ export type ConfirmDialogProps = {
 	cancelLabel?: string;
 	tone?: "primary" | "danger";
 	busy?: boolean;
-	/** Если задано, подтвердить можно только дословно введя это значение. */
-	requireText?: string;
-	requireTextLabel?: string;
 	onCancel: () => void;
 	onConfirm: () => void;
 };
@@ -43,15 +39,9 @@ function ConfirmDialogBody({
 	cancelLabel = "Отмена",
 	tone = "primary",
 	busy = false,
-	requireText,
-	requireTextLabel = "Введите для подтверждения",
 	onCancel,
 	onConfirm,
 }: ConfirmDialogProps) {
-	const [typed, setTyped] = useState("");
-	const inputId = useId();
-	const matches = requireText === undefined || typed === requireText;
-
 	return (
 		<Dialog.Root
 			open
@@ -77,20 +67,7 @@ function ConfirmDialogBody({
 						{description ?? "Подтвердите действие."}
 					</Dialog.Description>
 
-					{requireText === undefined ? null : (
-						<div className="mt-4">
-							<label htmlFor={inputId} className="block text-sm text-slate-300">
-								{requireTextLabel}
-							</label>
-							<input
-								id={inputId}
-								value={typed}
-								onChange={(event) => setTyped(event.target.value)}
-								autoComplete="off"
-								className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm outline-none focus:border-emerald-500"
-							/>
-						</div>
-					)}
+					{/* Ввод текста убран: подтверждение опасных действий даёт passkey. */}
 
 					<div className="mt-5 flex justify-end gap-2">
 						<button
@@ -104,7 +81,7 @@ function ConfirmDialogBody({
 						<button
 							type="button"
 							onClick={onConfirm}
-							disabled={!matches || busy}
+							disabled={busy}
 							className={`rounded-lg px-3 py-2 text-sm font-medium disabled:opacity-40 ${
 								confirmTones.get(tone) ?? ""
 							}`}
