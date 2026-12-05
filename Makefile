@@ -1,4 +1,4 @@
-GO ?= /usr/local/go/bin/go
+GO ?= go
 CONFIG ?= /etc/bellhop/config.yaml
 GOLANGCI_VERSION ?= v2.14.0
 GOBIN ?= $(shell $(GO) env GOPATH)/bin
