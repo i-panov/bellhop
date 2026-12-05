@@ -19,8 +19,6 @@ const script: Script = {
 	path: "/srv/backup.sh",
 	inline: "",
 	args: [],
-	workdir: "",
-	envFile: "",
 	timeoutSec: 300,
 	requireConfirm: false,
 	dangerous: false,

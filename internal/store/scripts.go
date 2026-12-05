@@ -15,7 +15,7 @@ import (
 
 const (
 	// scriptColumns — список колонок scripts для всех SELECT.
-	scriptColumns = `id, name, description, kind, path, inline, args, workdir, env_file,
+	scriptColumns = `id, name, description, kind, path, inline, args,
 		timeout_sec, require_confirm, dangerous, notify, grp, enabled, created_at`
 	// scriptSelect — начало выборки скрипта.
 	scriptSelect = "SELECT " + scriptColumns + " FROM scripts "
@@ -37,11 +37,11 @@ func (st *Store) CreateScript(ctx context.Context, input *scripts.Script) (scrip
 
 	createdAt := time.Now().UTC()
 	res, err := st.db.ExecContext(ctx,
-		`INSERT INTO scripts (name, description, kind, path, inline, args, workdir, env_file,
+		`INSERT INTO scripts (name, description, kind, path, inline, args,
 		 timeout_sec, require_confirm, dangerous, notify, grp, enabled, created_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		input.Name, input.Description, input.Kind, input.Path, input.Inline, string(rawArgs),
-		input.Workdir, input.EnvFile, input.TimeoutSec, input.RequireConfirm, input.Dangerous,
+		input.TimeoutSec, input.RequireConfirm, input.Dangerous,
 		input.Notify, input.Group, input.Enabled, createdAt)
 	if err != nil {
 		return scripts.Script{}, fmt.Errorf("insert script: %w", err)
@@ -73,10 +73,10 @@ func (st *Store) UpdateScript(ctx context.Context, input *scripts.Script) error 
 
 	res, err := st.db.ExecContext(ctx,
 		`UPDATE scripts SET name = ?, description = ?, kind = ?, path = ?, inline = ?, args = ?,
-		 workdir = ?, env_file = ?, timeout_sec = ?, require_confirm = ?, dangerous = ?,
+		 timeout_sec = ?, require_confirm = ?, dangerous = ?,
 		 notify = ?, grp = ?, enabled = ? WHERE id = ?`,
 		input.Name, input.Description, input.Kind, input.Path, input.Inline, string(rawArgs),
-		input.Workdir, input.EnvFile, input.TimeoutSec, input.RequireConfirm, input.Dangerous,
+		input.TimeoutSec, input.RequireConfirm, input.Dangerous,
 		input.Notify, input.Group, input.Enabled, input.ID)
 	if err != nil {
 		return fmt.Errorf("update script: %w", err)
@@ -153,7 +153,7 @@ func scanScript(row rowScanner) (scripts.Script, error) {
 		rawArgs string
 	)
 	err := row.Scan(&item.ID, &item.Name, &item.Description, &item.Kind, &item.Path,
-		&item.Inline, &rawArgs, &item.Workdir, &item.EnvFile, &item.TimeoutSec,
+		&item.Inline, &rawArgs, &item.TimeoutSec,
 		&item.RequireConfirm, &item.Dangerous, &item.Notify, &item.Group,
 		&item.Enabled, &item.CreatedAt)
 	if err != nil {

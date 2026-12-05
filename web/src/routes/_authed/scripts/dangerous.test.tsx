@@ -29,8 +29,6 @@ const dangerousScript: Script = {
 	path: "/srv/danger.sh",
 	inline: "",
 	args: [],
-	workdir: "",
-	envFile: "",
 	timeoutSec: 300,
 	requireConfirm: false,
 	dangerous: true,

@@ -301,46 +301,6 @@ func TestRegistryValidateClonesArgs(t *testing.T) {
 	}
 }
 
-func TestRegistryValidateWorkdir(t *testing.T) {
-	t.Parallel()
-
-	dir, path, registry := newFixture(t)
-
-	tests := []struct {
-		name    string
-		workdir string
-		want    string
-		wantErr bool
-	}{
-		{name: "empty workdir is allowed"},
-		{name: "accepts absolute workdir", workdir: dir, want: dir},
-		{name: "cleans workdir", workdir: dir + "/./daily", want: dir + "/daily"},
-		{name: "rejects relative workdir", workdir: "scripts", wantErr: true},
-		{name: "rejects traversal workdir", workdir: dir + "/../../etc", wantErr: true},
-		{name: "rejects NUL in workdir", workdir: dir + "/\x00daily", wantErr: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			in := scripts.Script{Name: "backup", Kind: scripts.KindPath, Path: path, Workdir: tt.workdir}
-			got, err := registry.Validate(in)
-			if tt.wantErr {
-				assertInvalid(t, err)
-
-				return
-			}
-			if err != nil {
-				t.Fatalf("Validate() error = %v", err)
-			}
-			if got.Workdir != tt.want {
-				t.Errorf("Workdir = %q, want %q", got.Workdir, tt.want)
-			}
-		})
-	}
-}
-
 func TestRegistryListFiles(t *testing.T) {
 	t.Parallel()
 

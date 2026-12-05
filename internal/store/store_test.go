@@ -56,8 +56,6 @@ func newTestScript(name string) *scripts.Script {
 		Path:           "/home/ilya/scripts/" + name + ".sh",
 		Inline:         "make deploy",
 		Args:           []string{"--force", "prod"},
-		Workdir:        "/srv/app",
-		EnvFile:        "/etc/bellhop/" + name + ".env",
 		TimeoutSec:     90,
 		RequireConfirm: true,
 		Dangerous:      true,
@@ -110,12 +108,6 @@ func TestCreateScriptRoundTrip(t *testing.T) {
 	}
 	if !slices.Equal(got.Args, input.Args) {
 		t.Errorf("Args = %v, want %v", got.Args, input.Args)
-	}
-	if got.Workdir != input.Workdir {
-		t.Errorf("Workdir = %q, want %q", got.Workdir, input.Workdir)
-	}
-	if got.EnvFile != input.EnvFile {
-		t.Errorf("EnvFile = %q, want %q", got.EnvFile, input.EnvFile)
 	}
 	if got.TimeoutSec != input.TimeoutSec {
 		t.Errorf("TimeoutSec = %d, want %d", got.TimeoutSec, input.TimeoutSec)
@@ -805,5 +797,70 @@ func TestConcurrentRuns(t *testing.T) {
 	}
 	if len(list) != writers*perWriter {
 		t.Fatalf("ListRuns() len = %d, want %d", len(list), writers*perWriter)
+	}
+}
+
+func TestMigrateDropsScriptWorkdirAndEnvFile(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open old db: %v", err)
+	}
+	_, err = db.Exec(`CREATE TABLE scripts (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL,
+		description TEXT NOT NULL DEFAULT '',
+		kind TEXT NOT NULL,
+		path TEXT NOT NULL DEFAULT '',
+		inline TEXT NOT NULL DEFAULT '',
+		args TEXT NOT NULL DEFAULT '[]',
+		workdir TEXT NOT NULL DEFAULT '',
+		env_file TEXT NOT NULL DEFAULT '',
+		timeout_sec INTEGER NOT NULL DEFAULT 300,
+		require_confirm INTEGER NOT NULL DEFAULT 0,
+		dangerous INTEGER NOT NULL DEFAULT 0,
+		notify INTEGER NOT NULL DEFAULT 0,
+		grp TEXT NOT NULL DEFAULT '',
+		enabled INTEGER NOT NULL DEFAULT 1,
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`)
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("create old scripts table: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close old db: %v", err)
+	}
+
+	st := storetest.Open(t, path)
+	if _, err := st.CreateScript(t.Context(), &scripts.Script{
+		Name: "Backup", Kind: scripts.KindPath, Path: "/home/ilya/scripts/backup.sh", Enabled: true,
+	}); err != nil {
+		t.Fatalf("CreateScript() after migration: %v", err)
+	}
+
+	check, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("reopen db: %v", err)
+	}
+	defer check.Close() //nolint:errcheck // read-only проверка схемы
+	rows, err := check.QueryContext(t.Context(), `SELECT name FROM pragma_table_info('scripts')`)
+	if err != nil {
+		t.Fatalf("read columns: %v", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only проверка схемы
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan column: %v", err)
+		}
+		if name == "workdir" || name == "env_file" {
+			t.Errorf("obsolete column %q still exists", name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate columns: %v", err)
 	}
 }

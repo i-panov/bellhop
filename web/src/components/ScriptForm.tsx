@@ -14,8 +14,6 @@ const emptyScript: ScriptInput = {
 	path: "",
 	inline: "",
 	args: [],
-	workdir: "",
-	envFile: "",
 	timeoutSec: 300,
 	requireConfirm: false,
 	dangerous: false,
@@ -66,8 +64,6 @@ function toInput(values: ScriptInput, argsText: string): ScriptInput {
 		path: values.path,
 		inline: "",
 		args: parseArgs(argsText),
-		workdir: values.workdir,
-		envFile: values.envFile,
 		timeoutSec: values.timeoutSec,
 		requireConfirm: values.requireConfirm,
 		dangerous: values.dangerous,
@@ -168,26 +164,6 @@ function CommandFields({
 					value={argsText}
 					onChange={(event) => onArgsTextChange(event.target.value)}
 					placeholder="--fast, /srv/data"
-					className={inputClass}
-				/>
-			</label>
-			<label className={labelClass} htmlFor="script-workdir">
-				Рабочая папка
-				<input
-					id="script-workdir"
-					value={values.workdir}
-					onChange={(event) => onChange({ workdir: event.target.value })}
-					placeholder="/home/ilya"
-					className={inputClass}
-				/>
-			</label>
-			<label className={labelClass} htmlFor="script-env-file">
-				Файл окружения
-				<input
-					id="script-env-file"
-					value={values.envFile}
-					onChange={(event) => onChange({ envFile: event.target.value })}
-					placeholder="/etc/bellhop/backup.env"
 					className={inputClass}
 				/>
 			</label>

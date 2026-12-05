@@ -56,8 +56,6 @@ const script: Script = {
 	path: "/home/ilya/scripts/backup.sh",
 	inline: "",
 	args: ["--fast"],
-	workdir: "/home/ilya",
-	envFile: "/etc/bellhop/backup.env",
 	timeoutSec: 300,
 	requireConfirm: true,
 	dangerous: false,

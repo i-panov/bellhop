@@ -22,8 +22,6 @@ type Script struct {
 	Path           string    `json:"path"`
 	Inline         string    `json:"inline"`
 	Args           []string  `json:"args"`
-	Workdir        string    `json:"workdir"`
-	EnvFile        string    `json:"envFile"`
 	TimeoutSec     int       `json:"timeoutSec"`
 	RequireConfirm bool      `json:"requireConfirm"`
 	Dangerous      bool      `json:"dangerous"`

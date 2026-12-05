@@ -197,7 +197,7 @@ func (r *Runner) run(
 	defer stop()
 
 	sink := &logSink{writer: logFile, limit: r.cfg.LogMax}
-	readErr := streamOutput(proc.Reader, sink, r.cfg.MaxLineBytes, newEnvFileRedactor(script.EnvFile), onLine)
+	readErr := streamOutput(proc.Reader, sink, r.cfg.MaxLineBytes, onLine)
 	waitErr := waitFor(proc)
 
 	run.Status = runStatus(ctx, runCtx, waitErr, readErr)
@@ -298,11 +298,11 @@ func (sink *logSink) markTruncated() {
 	}
 }
 
-// streamOutput читает объединённый вывод построчно, маскирует секреты,
-// отдаёт каждую строку в onLine и складывает её в лог. Строка длиннее maxBytes
-// обрезается с маркером и не меняет статус запуска: длинный вывод одного
-// процесса не должен превращаться в failed.
-func streamOutput(reader io.Reader, sink *logSink, maxBytes int, redact *redactor, onLine func(string)) error {
+// streamOutput читает объединённый вывод построчно, отдаёт каждую строку в
+// onLine и складывает её в лог. Строка длиннее maxBytes обрезается с маркером
+// и не меняет статус запуска: длинный вывод одного процесса не должен
+// превращаться в failed.
+func streamOutput(reader io.Reader, sink *logSink, maxBytes int, onLine func(string)) error {
 	if reader == nil {
 		return nil
 	}
@@ -316,7 +316,6 @@ func streamOutput(reader io.Reader, sink *logSink, maxBytes int, redact *redacto
 		if err != nil {
 			return fmt.Errorf("read script output: %w", err)
 		}
-		line = redact.redact(line)
 		sink.writeLine(line)
 
 		if onLine != nil {

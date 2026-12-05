@@ -76,8 +76,6 @@ type scriptPatch struct {
 	Path           *string       `json:"path"`
 	Inline         *string       `json:"inline"`
 	Args           *[]string     `json:"args"`
-	Workdir        *string       `json:"workdir"`
-	EnvFile        *string       `json:"envFile"`
 	TimeoutSec     *int          `json:"timeoutSec"`
 	RequireConfirm *bool         `json:"requireConfirm"`
 	Dangerous      *bool         `json:"dangerous"`
@@ -939,12 +937,6 @@ func (patch *scriptPatch) apply(script scripts.Script) scripts.Script { //nolint
 	}
 	if patch.Args != nil {
 		script.Args = *patch.Args
-	}
-	if patch.Workdir != nil {
-		script.Workdir = *patch.Workdir
-	}
-	if patch.EnvFile != nil {
-		script.EnvFile = *patch.EnvFile
 	}
 	if patch.TimeoutSec != nil {
 		script.TimeoutSec = *patch.TimeoutSec

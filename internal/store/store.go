@@ -35,8 +35,6 @@ var schemaStatements = []string{
 		path TEXT NOT NULL DEFAULT '',
 		inline TEXT NOT NULL DEFAULT '',
 		args TEXT NOT NULL DEFAULT '[]',
-		workdir TEXT NOT NULL DEFAULT '',
-		env_file TEXT NOT NULL DEFAULT '',
 		timeout_sec INTEGER NOT NULL DEFAULT 300,
 		require_confirm INTEGER NOT NULL DEFAULT 0,
 		dangerous INTEGER NOT NULL DEFAULT 0,
@@ -139,7 +137,7 @@ var schemaStatements = []string{
 // schemaVersion — текущая версия схемы в PRAGMA user_version. Изменение схемы
 // поднимает версию и добавляет отдельный шаг миграции: CREATE TABLE IF NOT EXISTS
 // сам по себе не умеет добавлять колонки в существующие таблицы.
-const schemaVersion = 3
+const schemaVersion = 4
 
 // columnMigrations — идемпотентные ALTER TABLE для баз, созданных до появления
 // новых колонок. CREATE TABLE IF NOT EXISTS их не добавляет.
@@ -160,6 +158,16 @@ var columnMigrations = []struct {
 		statement: `ALTER TABLE webauthn_credentials
 			ADD COLUMN backup_state INTEGER NOT NULL DEFAULT 0`,
 	},
+}
+
+// droppedColumns — колонки, удалённые из модели: per-script workdir и env_file.
+var droppedColumns = []struct {
+	table     string
+	column    string
+	statement string
+}{
+	{table: "scripts", column: "workdir", statement: `ALTER TABLE scripts DROP COLUMN workdir`},
+	{table: "scripts", column: "env_file", statement: `ALTER TABLE scripts DROP COLUMN env_file`},
 }
 
 // Open открывает базу по абсолютному пути path и применяет миграции.
@@ -237,6 +245,18 @@ func (st *Store) migrate(ctx context.Context) error {
 		}
 		if _, err := tx.ExecContext(ctx, migration.statement); err != nil {
 			return fmt.Errorf("migrate %s.%s: %w", migration.table, migration.column, err)
+		}
+	}
+	for _, drop := range droppedColumns {
+		exists, err := hasColumn(ctx, tx, drop.table, drop.column)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, drop.statement); err != nil {
+			return fmt.Errorf("drop %s.%s: %w", drop.table, drop.column, err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {

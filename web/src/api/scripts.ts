@@ -13,8 +13,6 @@ export type ScriptInput = Pick<
 	| "path"
 	| "inline"
 	| "args"
-	| "workdir"
-	| "envFile"
 	| "timeoutSec"
 	| "requireConfirm"
 	| "dangerous"

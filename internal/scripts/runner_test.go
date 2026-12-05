@@ -517,53 +517,6 @@ func TestShellExecutorInlineCleanEnvironment(t *testing.T) {
 	}
 }
 
-func TestShellExecutorEnvFile(t *testing.T) {
-	t.Parallel()
-
-	if runtime.GOOS != "linux" {
-		t.Skip("ShellExecutor relies on process groups and SIGKILL")
-	}
-
-	envPath := filepath.Join(t.TempDir(), "script.env")
-
-	if err := os.WriteFile(envPath, []byte("# comment\n\nBELLHOP_TEST_VALUE=from-file\n"), 0o600); err != nil {
-		t.Fatalf("write env file: %v", err)
-	}
-
-	runner := scripts.NewRunner(scripts.ShellExecutor{}, scripts.Config{LogDir: t.TempDir()})
-
-	var lines []string
-
-	run, err := runner.Run(context.Background(), scripts.Script{
-		ID:         10,
-		Kind:       scripts.KindInline,
-		Inline:     `printf '%s' "$BELLHOP_TEST_VALUE"`,
-		EnvFile:    envPath,
-		TimeoutSec: 10,
-	}, func(line string) {
-		lines = append(lines, line)
-	})
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-
-	if run.Status != scripts.StatusSuccess {
-		t.Fatalf("Run() status = %q, want %q", run.Status, scripts.StatusSuccess)
-	}
-
-	if !slices.Contains(lines, "***") {
-		t.Fatalf("Run() lines = %q, want the env value masked", lines)
-	}
-
-	logged := readLog(t, run.LogPath)
-	if strings.Contains(logged, "from-file") {
-		t.Fatalf("log %q leaks the env value", logged)
-	}
-	if !strings.Contains(logged, "***") {
-		t.Fatalf("log %q does not contain the mask", logged)
-	}
-}
-
 func TestShellExecutorDoesNotInheritSecrets(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("ShellExecutor relies on process groups and SIGKILL")
@@ -596,40 +549,6 @@ func TestShellExecutorDoesNotInheritSecrets(t *testing.T) {
 		if strings.Contains(joined, leaked) {
 			t.Errorf("child environment leaks %q: %q", leaked, joined)
 		}
-	}
-}
-
-func TestRunnerRedactsEnvFileValues(t *testing.T) {
-	t.Parallel()
-
-	envPath := filepath.Join(t.TempDir(), "script.env")
-	if err := os.WriteFile(envPath, []byte("MY_SECRET=super-secret-value\nSHORT=abc\n"), 0o600); err != nil {
-		t.Fatalf("write env file: %v", err)
-	}
-
-	runner := scripts.NewRunner(newFakeExecutor(
-		"token=super-secret-value",
-		"short=abc",
-	), scripts.Config{LogDir: t.TempDir()})
-
-	var lines []string
-
-	run, err := runner.Run(context.Background(), scripts.Script{ID: 14, EnvFile: envPath}, func(line string) {
-		lines = append(lines, line)
-	})
-	if err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
-	if !slices.Equal(lines, []string{"token=***", "short=abc"}) {
-		t.Fatalf("Run() lines = %q, want masked long value and intact short one", lines)
-	}
-
-	logged := readLog(t, run.LogPath)
-	if strings.Contains(logged, "super-secret-value") {
-		t.Fatalf("log %q leaks the secret", logged)
-	}
-	if !strings.Contains(logged, "token=***") || !strings.Contains(logged, "short=abc") {
-		t.Fatalf("log = %q, want masked long value and intact short one", logged)
 	}
 }
 
@@ -700,32 +619,6 @@ func TestRunnerTruncatesLineAboveDefaultLimit(t *testing.T) {
 	}
 }
 
-func TestShellExecutorEnvFileMissing(t *testing.T) {
-	t.Parallel()
-
-	if runtime.GOOS != "linux" {
-		t.Skip("ShellExecutor relies on process groups and SIGKILL")
-	}
-
-	runner := scripts.NewRunner(scripts.ShellExecutor{}, scripts.Config{LogDir: t.TempDir()})
-
-	run, err := runner.Run(context.Background(), scripts.Script{
-		ID:      11,
-		Kind:    scripts.KindInline,
-		Inline:  "true",
-		EnvFile: filepath.Join(t.TempDir(), "absent.env"),
-	}, nil)
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("Run() error = %v, want errors.Is(_, os.ErrNotExist)", err)
-	}
-
-	if run.Status != scripts.StatusFailed {
-		t.Fatalf("Run() status = %q, want %q", run.Status, scripts.StatusFailed)
-	}
-}
-
-// stuckExecutor держит трубу вывода открытой и не закрывает её по Kill: так
-// ведёт себя процесс, чей потомок унаследовал stdout и пережил родителя.
 type stuckExecutor struct {
 	started chan struct{}
 	writer  *io.PipeWriter

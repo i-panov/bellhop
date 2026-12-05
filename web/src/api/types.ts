@@ -47,8 +47,6 @@ export type Script = {
 	path: string;
 	inline: string;
 	args: string[];
-	workdir: string;
-	envFile: string;
 	timeoutSec: number;
 	requireConfirm: boolean;
 	dangerous: boolean;

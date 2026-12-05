@@ -85,13 +85,6 @@ func (r *Registry) Validate(in Script) (Script, error) { //nolint:gocritic // Sc
 
 	out.Args = args
 
-	workdir, err := normalizeWorkdir(in.Workdir)
-	if err != nil {
-		return Script{}, err
-	}
-
-	out.Workdir = workdir
-
 	return out, nil
 }
 
@@ -159,25 +152,4 @@ func normalizeArgs(args []string) ([]string, error) {
 	}
 
 	return cloned, nil
-}
-
-// normalizeWorkdir проверяет рабочий каталог: он абсолютен и не содержит «..».
-func normalizeWorkdir(raw string) (string, error) {
-	if raw == "" {
-		return "", nil
-	}
-
-	if strings.ContainsRune(raw, 0) {
-		return "", &ValidationError{Message: "Рабочая папка не должна содержать нулевой байт"}
-	}
-
-	if !filepath.IsAbs(raw) {
-		return "", &ValidationError{Message: fmt.Sprintf("Рабочая папка %q должна быть абсолютной", raw)}
-	}
-
-	if slices.Contains(strings.Split(raw, string(filepath.Separator)), "..") {
-		return "", &ValidationError{Message: fmt.Sprintf("Рабочая папка %q не должна содержать «..»", raw)}
-	}
-
-	return filepath.Clean(raw), nil
 }

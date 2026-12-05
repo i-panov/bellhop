@@ -25,8 +25,6 @@ const baseScript: Script = {
 	path: "/home/ilya/scripts/backup.sh",
 	inline: "",
 	args: [],
-	workdir: "",
-	envFile: "",
 	timeoutSec: 300,
 	requireConfirm: false,
 	dangerous: false,
