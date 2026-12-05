@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -27,11 +28,13 @@ func TestCredentialLifecycle(t *testing.T) {
 		t.Fatalf("CreateDevice() error = %v", err)
 	}
 	saved := store.Credential{
-		DeviceID:     deviceID,
-		CredentialID: []byte("credential-1"),
-		PublicKey:    []byte("public-key"),
-		SignCount:    3,
-		Transports:   []string{"usb", "internal"},
+		DeviceID:       deviceID,
+		CredentialID:   []byte("credential-1"),
+		PublicKey:      []byte("public-key"),
+		SignCount:      3,
+		BackupEligible: true,
+		BackupState:    true,
+		Transports:     []string{"usb", "internal"},
 	}
 	if err := st.SaveCredential(ctx, saved); err != nil {
 		t.Fatalf("SaveCredential() error = %v", err)
@@ -43,6 +46,10 @@ func TestCredentialLifecycle(t *testing.T) {
 	}
 	if loaded.DeviceID != deviceID || string(loaded.PublicKey) != "public-key" || loaded.SignCount != 3 {
 		t.Fatalf("CredentialByID() = %+v, want the saved credential", loaded)
+	}
+	if !loaded.BackupEligible || !loaded.BackupState {
+		t.Errorf("Backup flags = (%v, %v), want (true, true)",
+			loaded.BackupEligible, loaded.BackupState)
 	}
 	if len(loaded.Transports) != 2 || loaded.Transports[0] != "usb" {
 		t.Errorf("Transports = %v, want usb and internal", loaded.Transports)
@@ -109,5 +116,56 @@ func TestSettingsLifecycle(t *testing.T) {
 	}
 	if err := st.DeleteSetting(ctx, "webauthn_challenge:1"); err != nil {
 		t.Errorf("second DeleteSetting() error = %v, want nil", err)
+	}
+}
+func TestMigrateAddsCredentialBackupFlags(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open old db: %v", err)
+	}
+	_, err = db.Exec(`CREATE TABLE webauthn_credentials (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		device_id INTEGER NOT NULL,
+		credential_id BLOB NOT NULL UNIQUE,
+		public_key BLOB NOT NULL,
+		sign_count INTEGER NOT NULL DEFAULT 0,
+		transports TEXT NOT NULL DEFAULT '',
+		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`)
+	if err != nil {
+		_ = db.Close()
+		t.Fatalf("create old table: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("close old db: %v", err)
+	}
+
+	st := storetest.Open(t, path)
+	ctx := t.Context()
+	deviceID, err := st.CreateDevice(ctx, "Phone")
+	if err != nil {
+		t.Fatalf("CreateDevice() error = %v", err)
+	}
+	cred := store.Credential{
+		DeviceID:       deviceID,
+		CredentialID:   []byte("old-credential"),
+		PublicKey:      []byte("public-key"),
+		BackupEligible: true,
+		BackupState:    true,
+	}
+	if err := st.SaveCredential(ctx, cred); err != nil {
+		t.Fatalf("SaveCredential() error = %v", err)
+	}
+
+	loaded, err := st.CredentialByID(ctx, []byte("old-credential"))
+	if err != nil {
+		t.Fatalf("CredentialByID() error = %v", err)
+	}
+	if !loaded.BackupEligible || !loaded.BackupState {
+		t.Errorf("Backup flags = (%v, %v), want (true, true)",
+			loaded.BackupEligible, loaded.BackupState)
 	}
 }

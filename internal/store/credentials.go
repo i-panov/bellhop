@@ -13,20 +13,23 @@ import (
 
 // Credential — passkey-креденшел, привязанный к устройству.
 type Credential struct {
-	ID           int64
-	DeviceID     int64
-	CredentialID []byte
-	PublicKey    []byte
-	SignCount    uint32
-	Transports   []string
-	CreatedAt    time.Time
+	ID             int64
+	DeviceID       int64
+	CredentialID   []byte
+	PublicKey      []byte
+	SignCount      uint32
+	BackupEligible bool
+	BackupState    bool
+	Transports     []string
+	CreatedAt      time.Time
 }
 
 const (
 	// credentialColumns — список колонок webauthn_credentials для всех SELECT.
 	//
 	//nolint:gosec // это имена колонок, а не захардкоженный секрет.
-	credentialColumns = `id, device_id, credential_id, public_key, sign_count, transports, created_at`
+	credentialColumns = `id, device_id, credential_id, public_key, sign_count,
+		backup_eligible, backup_state, transports, created_at`
 	// credentialSelect — начало выборки креденшелов.
 	credentialSelect = "SELECT " + credentialColumns + " FROM webauthn_credentials "
 	// credentialUniqueViolation — фрагмент ошибки SQLite о повторном credential_id.
@@ -49,9 +52,11 @@ func (st *Store) SaveCredential(ctx context.Context, cred Credential) error {
 	}
 	_, err := st.db.ExecContext(ctx,
 		`INSERT INTO webauthn_credentials
-			(device_id, credential_id, public_key, sign_count, transports, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?)`,
+			(device_id, credential_id, public_key, sign_count, backup_eligible,
+			 backup_state, transports, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		cred.DeviceID, cred.CredentialID, cred.PublicKey, cred.SignCount,
+		cred.BackupEligible, cred.BackupState,
 		strings.Join(cred.Transports, transportSeparator), time.Now().UTC())
 	if err != nil {
 		// Драйвер не отдаёт типизированный код нарушения UNIQUE, поэтому
@@ -131,7 +136,8 @@ func scanCredential(row rowScanner) (Credential, error) {
 		transports string
 	)
 	if err := row.Scan(&item.ID, &item.DeviceID, &item.CredentialID, &item.PublicKey,
-		&item.SignCount, &transports, &item.CreatedAt); err != nil {
+		&item.SignCount, &item.BackupEligible, &item.BackupState, &transports,
+		&item.CreatedAt); err != nil {
 		return Credential{}, err
 	}
 	item.Transports = splitTransports(transports)

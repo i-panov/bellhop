@@ -289,6 +289,8 @@ func (srv *Server) writeCredentialError(w http.ResponseWriter, operation string,
 	case errors.Is(err, auth.ErrNoCredential):
 		srv.writeError(w, http.StatusConflict, "no_passkey", "no passkey is registered for this device")
 	case isCredentialRejection(err):
+		srv.deps.Logger.Warn("passkey credential rejected",
+			"operation", operation, "error", err)
 		srv.writeError(w, http.StatusUnprocessableEntity, "bad_credential", "credential is invalid")
 	default:
 		srv.writeInternalError(w, operation, err)
@@ -302,6 +304,8 @@ func (srv *Server) writeLoginError(w http.ResponseWriter, operation string, err 
 	case errors.Is(err, auth.ErrPasskeyUnavailable):
 		srv.writePasskeyUnavailable(w)
 	case isCredentialRejection(err):
+		srv.deps.Logger.Warn("passkey login rejected",
+			"operation", operation, "error", err)
 		srv.writeError(w, http.StatusUnauthorized, "login_failed", "passkey login failed")
 	default:
 		srv.writeInternalError(w, operation, err)

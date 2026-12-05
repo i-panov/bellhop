@@ -82,6 +82,8 @@ var schemaStatements = []string{
 		credential_id BLOB NOT NULL UNIQUE,
 		public_key BLOB NOT NULL,
 		sign_count INTEGER NOT NULL DEFAULT 0,
+		backup_eligible INTEGER NOT NULL DEFAULT 0,
+		backup_state INTEGER NOT NULL DEFAULT 0,
 		transports TEXT NOT NULL DEFAULT '',
 		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`,
@@ -137,7 +139,28 @@ var schemaStatements = []string{
 // schemaVersion — текущая версия схемы в PRAGMA user_version. Изменение схемы
 // поднимает версию и добавляет отдельный шаг миграции: CREATE TABLE IF NOT EXISTS
 // сам по себе не умеет добавлять колонки в существующие таблицы.
-const schemaVersion = 2
+const schemaVersion = 3
+
+// columnMigrations — идемпотентные ALTER TABLE для баз, созданных до появления
+// новых колонок. CREATE TABLE IF NOT EXISTS их не добавляет.
+var columnMigrations = []struct {
+	table     string
+	column    string
+	statement string
+}{
+	{
+		table:  "webauthn_credentials",
+		column: "backup_eligible",
+		statement: `ALTER TABLE webauthn_credentials
+			ADD COLUMN backup_eligible INTEGER NOT NULL DEFAULT 0`,
+	},
+	{
+		table:  "webauthn_credentials",
+		column: "backup_state",
+		statement: `ALTER TABLE webauthn_credentials
+			ADD COLUMN backup_state INTEGER NOT NULL DEFAULT 0`,
+	},
+}
 
 // Open открывает базу по абсолютному пути path и применяет миграции.
 // Относительный путь отклоняется с errs.ErrInvalid.
@@ -176,8 +199,9 @@ func (st *Store) Close() error {
 	return st.db.Close()
 }
 
-// migrate применяет схему и фиксирует её версию: существующие таблицы
-// создаются IF NOT EXISTS, поэтому база прошлой версии обновляется на месте.
+// migrate применяет схему, добавляет недостающие колонки и фиксирует версию:
+// существующие таблицы создаются IF NOT EXISTS, поэтому база прошлой версии
+// обновляется на месте.
 func (st *Store) migrate(ctx context.Context) error {
 	version, err := st.schemaVersionOf(ctx)
 	if err != nil {
@@ -201,6 +225,18 @@ func (st *Store) migrate(ctx context.Context) error {
 	for i, statement := range schemaStatements {
 		if _, err := tx.ExecContext(ctx, statement); err != nil {
 			return fmt.Errorf("migrate statement %d: %w", i, err)
+		}
+	}
+	for _, migration := range columnMigrations {
+		exists, err := hasColumn(ctx, tx, migration.table, migration.column)
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, migration.statement); err != nil {
+			return fmt.Errorf("migrate %s.%s: %w", migration.table, migration.column, err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
@@ -233,4 +269,28 @@ func secureDatabaseFiles(path string) error {
 	}
 
 	return nil
+}
+
+// hasColumn сообщает, есть ли колонка у таблицы.
+func hasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, fmt.Errorf("read columns of %s: %w", table, err)
+	}
+	defer rows.Close() //nolint:errcheck // close of a read-only cursor reports no actionable error
+
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, fmt.Errorf("scan column of %s: %w", table, err)
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("iterate columns of %s: %w", table, err)
+	}
+
+	return false, nil
 }

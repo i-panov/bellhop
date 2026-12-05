@@ -248,11 +248,13 @@ func (m *Manager) FinishPasskeyRegistration(ctx context.Context, sess *Session, 
 		return fmt.Errorf("%w: registration returned no credential", ErrBadCredential)
 	}
 	saved := store.Credential{
-		DeviceID:     sess.DeviceID,
-		CredentialID: credential.ID,
-		PublicKey:    credential.PublicKey,
-		SignCount:    credential.Authenticator.SignCount,
-		Transports:   transportStrings(credential.Transport),
+		DeviceID:       sess.DeviceID,
+		CredentialID:   credential.ID,
+		PublicKey:      credential.PublicKey,
+		SignCount:      credential.Authenticator.SignCount,
+		BackupEligible: credential.Flags.BackupEligible,
+		BackupState:    credential.Flags.BackupState,
+		Transports:     transportStrings(credential.Transport),
 	}
 	return m.store.SaveCredential(ctx, saved)
 }
@@ -450,6 +452,10 @@ func webAuthnCredentials(saved []store.Credential) []webauthn.Credential {
 			ID:        item.CredentialID,
 			PublicKey: item.PublicKey,
 			Transport: authenticatorTransports(item.Transports),
+			Flags: webauthn.CredentialFlags{
+				BackupEligible: item.BackupEligible,
+				BackupState:    item.BackupState,
+			},
 			Authenticator: webauthn.Authenticator{
 				SignCount: item.SignCount,
 			},

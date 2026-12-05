@@ -92,6 +92,10 @@ func newFakeWebAuthn() *fakeWebAuthn {
 		ID:        []byte(testCredentialID),
 		PublicKey: []byte("public-key"),
 		Transport: []protocol.AuthenticatorTransport{protocol.USB, protocol.Internal},
+		Flags: webauthn.CredentialFlags{
+			BackupEligible: true,
+			BackupState:    true,
+		},
 		Authenticator: webauthn.Authenticator{
 			SignCount: 7,
 		},
@@ -182,6 +186,10 @@ func TestPasskeyRegistrationStoresCredential(t *testing.T) {
 	}
 	if len(credential.Transports) != 2 || credential.Transports[0] != string(protocol.USB) {
 		t.Errorf("Transports = %v, want usb and internal", credential.Transports)
+	}
+	if !credential.BackupEligible || !credential.BackupState {
+		t.Errorf("Backup flags = (%v, %v), want (true, true)",
+			credential.BackupEligible, credential.BackupState)
 	}
 }
 
