@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"bellhop/internal/metrics"
@@ -129,10 +130,43 @@ func (srv *Server) handleSensorSeries(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	if names == nil {
-		names = []string{}
+	visible := make([]string, 0, len(names))
+	for _, name := range names {
+		if seriesVisible(name) {
+			visible = append(visible, name)
+		}
 	}
-	srv.writeJSON(w, http.StatusOK, seriesBody{Series: names})
+	srv.writeJSON(w, http.StatusOK, seriesBody{Series: visible})
+}
+
+// seriesVisible скрывает из истории эфемерные серии: loopback и Docker-
+// интерфейсы, временные точки сборки. Старые строки могли остаться в базе.
+func seriesVisible(name string) bool {
+	switch {
+	case strings.HasPrefix(name, "net."):
+		rest := strings.TrimPrefix(name, "net.")
+		iface, _, found := strings.Cut(rest, ".")
+		if !found {
+			return true
+		}
+		if iface == "lo" || iface == "docker0" {
+			return false
+		}
+		for _, prefix := range []string{"veth", "docker", "br-", "virbr", "vnet"} {
+			if strings.HasPrefix(iface, prefix) {
+				return false
+			}
+		}
+	case strings.HasPrefix(name, "disk."):
+		mount := strings.TrimPrefix(name, "disk.")
+		mount = strings.TrimSuffix(mount, ".used_bytes")
+		mount = strings.TrimSuffix(mount, ".total_bytes")
+		if strings.Contains(mount, "/containerd-mount") ||
+			strings.Contains(mount, "/buildkit-mount") {
+			return false
+		}
+	}
+	return true
 }
 
 // writeSensorError логирует сбой выборки и отвечает внутренней ошибкой.

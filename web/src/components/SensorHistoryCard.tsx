@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 
 import { humanizeError } from "../api/client";
 import { getHistory, getSeriesList, type SensorRange } from "../api/sensors";
-import type { SensorPoint } from "../api/types";
+import type { SensorPoint, SensorSmart } from "../api/types";
+import { describeSeries, groupSensorSeries } from "../lib/sensorSeries";
 import { MetricChart } from "./MetricChart";
 import { RangeSwitch } from "./RangeSwitch";
 
@@ -29,32 +30,12 @@ type HistoryFailure = {
 	message: string;
 };
 
-// unitForSeries угадывает единицу по имени серии: суффиксы _c/_bps/_bytes
-// ставит бэкенд, температуры идут с префиксом temp. Остальные серии рисуем
-// без единицы, чтобы не подписывать их неверно.
-function unitForSeries(series: string): string {
-	if (
-		series.endsWith("_c") ||
-		series.startsWith("temp.") ||
-		series.includes("°C")
-	) {
-		return "°C";
-	}
-	if (series.endsWith("_bps")) {
-		return "Б/с";
-	}
-	if (series.endsWith("_bytes")) {
-		return "Б";
-	}
-	return "";
-}
-
 /**
  * SensorHistoryCard — отдельная карточка истории выбранной серии. Список
  * серий читается один раз, история — только при смене датчика или диапазона:
  * лишних запросов на монтирование нет.
  */
-export function SensorHistoryCard() {
+export function SensorHistoryCard({ smart }: { smart: SensorSmart[] }) {
 	const [series, setSeries] = useState<string[]>([]);
 	const [selected, setSelected] = useState("");
 	const [range, setRange] = useState<SensorRange>("1h");
@@ -124,6 +105,8 @@ export function SensorHistoryCard() {
 		failure !== null && failure.series === selected && failure.range === range
 			? failure
 			: null;
+	const groups = groupSensorSeries(series, smart);
+	const selectedInfo = describeSeries(selected, smart);
 
 	let body = <p className={mutedClass}>Выберите датчик</p>;
 	if (selected !== "") {
@@ -138,9 +121,7 @@ export function SensorHistoryCard() {
 		} else if (current.points.length === 0) {
 			body = <p className={mutedClass}>Нет данных за период</p>;
 		} else {
-			body = (
-				<MetricChart points={current.points} unit={unitForSeries(selected)} />
-			);
+			body = <MetricChart points={current.points} unit={selectedInfo.unit} />;
 		}
 	}
 
@@ -164,10 +145,14 @@ export function SensorHistoryCard() {
 					className={selectClass}
 				>
 					<option value="">— не выбран —</option>
-					{series.map((name) => (
-						<option key={name} value={name}>
-							{name}
-						</option>
+					{groups.map((group) => (
+						<optgroup key={group.key} label={group.label}>
+							{group.items.map((item) => (
+								<option key={item.name} value={item.name}>
+									{item.label}
+								</option>
+							))}
+						</optgroup>
 					))}
 				</select>
 			</div>

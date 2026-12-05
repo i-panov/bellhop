@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -382,3 +383,27 @@ func TestSensorRoutesRequireSession(t *testing.T) {
 // sensorNetDev — шапка /proc/net/dev для фикстуры.
 const sensorNetDev = "Inter-|   Receive                                                |  Transmit\n" +
 	" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+
+func TestSensorSeriesListHidesEphemeral(t *testing.T) {
+	t.Parallel()
+
+	history := &fakeSensorSeries{names: []string{
+		"temp.coretemp.Package id 0",
+		"net.eth0.rx_bps",
+		"net.lo.rx_bps",
+		"net.veth1234.rx_bps",
+		"disk./.used_bytes",
+		"disk./tmp/containerd-mount123.used_bytes",
+		"disk./var/lib/docker/tmp/buildkit-mount42.total_bytes",
+	}}
+	srv := newSensorsServer(t, metrics.NewSensors(), history)
+	rec := sensorGet(t, srv, "/api/sensors/series", true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	body := decodeScriptBody[seriesBody](t, rec)
+	want := []string{"temp.coretemp.Package id 0", "net.eth0.rx_bps", "disk./.used_bytes"}
+	if !slices.Equal(body.Series, want) {
+		t.Errorf("series = %v, want %v", body.Series, want)
+	}
+}

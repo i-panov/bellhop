@@ -40,9 +40,7 @@ function historyCalls(fetchMock: ReturnType<typeof stubFetch>): string[] {
 async function selectSeries(value: string) {
 	const select = await screen.findByLabelText("Датчик");
 	await waitFor(() =>
-		expect(
-			within(select).getByRole("option", { name: value }),
-		).toBeInTheDocument(),
+		expect(within(select).getAllByRole("option").length).toBeGreaterThan(1),
 	);
 	fireEvent.change(select, { target: { value } });
 }
@@ -55,7 +53,7 @@ describe("SensorHistoryCard", () => {
 
 	it("asks for the selected series once with an encoded name", async () => {
 		const fetchMock = stubHistory(() => jsonResponse(points));
-		render(<SensorHistoryCard />);
+		render(<SensorHistoryCard smart={[]} />);
 
 		expect(screen.getByText("Выберите датчик")).toBeInTheDocument();
 		expect(
@@ -78,7 +76,7 @@ describe("SensorHistoryCard", () => {
 
 	it("refetches history when the range changes", async () => {
 		const fetchMock = stubHistory(() => jsonResponse(points));
-		render(<SensorHistoryCard />);
+		render(<SensorHistoryCard smart={[]} />);
 		await selectSeries("net.eth0.rx_bps");
 
 		await waitFor(() => expect(historyCalls(fetchMock)).toHaveLength(1));
@@ -102,7 +100,7 @@ describe("SensorHistoryCard", () => {
 		stubHistory(() =>
 			jsonResponse({ code: "unknown_series", message: "unknown series" }, 404),
 		);
-		render(<SensorHistoryCard />);
+		render(<SensorHistoryCard smart={[]} />);
 		await selectSeries("temp.coretemp.Package id 0");
 
 		expect(await screen.findByText("Неизвестный датчик")).toBeInTheDocument();

@@ -388,7 +388,7 @@ export function SensorsSection() {
 			{!unavailable && data !== null ? (
 				<>
 					<SensorsOverview snapshot={data} />
-					<SensorHistoryCard />
+					<SensorHistoryCard smart={data.smart} />
 				</>
 			) : null}
 		</section>

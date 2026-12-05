@@ -426,6 +426,9 @@ func (s *Sensors) disks() ([]DiskUsage, []Observation) {
 	observations := make([]Observation, 0, 2*len(entries))
 	seen := make(map[syscall.Fsid]struct{}, len(entries))
 	for _, entry := range entries {
+		if ephemeralMount(entry.mount) {
+			continue
+		}
 		var stat syscall.Statfs_t
 		if err := syscall.Statfs(entry.mount, &stat); err != nil {
 			continue
@@ -452,6 +455,13 @@ func (s *Sensors) disks() ([]DiskUsage, []Observation) {
 	}
 
 	return disks, observations
+}
+
+// ephemeralMount сообщает, что точка монтирования принадлежит временной
+// сборке контейнера и не должна попадать в датчики и историю.
+func ephemeralMount(mount string) bool {
+	return strings.Contains(mount, "/containerd-mount") ||
+		strings.Contains(mount, "/buildkit-mount")
 }
 
 // pingTargets возвращает цели ping: явные из конфига или шлюз по умолчанию
