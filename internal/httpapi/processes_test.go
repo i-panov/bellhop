@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -187,5 +189,163 @@ func TestProcessesHandlerTimeoutBounded(t *testing.T) {
 	}
 	if lister.grace <= 0 || lister.grace > procTimeout {
 		t.Errorf("handler deadline = %v, want within (0, %v]", lister.grace, procTimeout)
+	}
+}
+
+// stubSignaler — подменный отправщик сигналов.
+type stubSignaler struct {
+	err   error
+	calls int
+	pid   int
+	sig   syscall.Signal
+	start uint64
+}
+
+// Signal запоминает аргументы и возвращает заданную ошибку.
+func (stub *stubSignaler) Signal(
+	_ context.Context,
+	pid int,
+	sig syscall.Signal,
+	startTicks uint64,
+	_ procs.SignalPolicy,
+) error {
+	stub.calls++
+	stub.pid = pid
+	stub.sig = sig
+	stub.start = startTicks
+
+	return stub.err
+}
+
+func newSignalServer(t *testing.T, signaler ProcSignaler, passkeys PasskeyAuth) *Server {
+	t.Helper()
+
+	deps := withScriptDeps(t, Deps{
+		Version:     "test-1",
+		Broker:      NewBroker(),
+		Metrics:     metrics.NewSampler(),
+		Rollups:     emptyHistory{},
+		Auth:        stubAuth{},
+		Procs:       &stubProcs{},
+		ProcSignals: signaler,
+		Passkeys:    passkeys,
+		KillPolicy:  procs.NewSignalPolicy([]string{"sleep"}),
+	})
+
+	return New(deps)
+}
+
+func processSignalRequest(t *testing.T, srv *Server, method, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+
+	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Requested-With", "bellhop")
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "test"})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	return rec
+}
+
+func TestProcessSignalRequiresStepUp(t *testing.T) {
+	t.Parallel()
+
+	signaler := &stubSignaler{}
+	srv := newSignalServer(t, signaler, nil)
+	rec := processSignalRequest(t, srv, http.MethodPost, "/api/processes/42/terminate",
+		`{"startTicks":1}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body)
+	}
+	if signaler.calls != 0 {
+		t.Fatal("signal was sent without step-up")
+	}
+}
+
+func TestProcessSignalSendsRequestedSignal(t *testing.T) {
+	t.Parallel()
+
+	signaler := &stubSignaler{}
+	srv := newSignalServer(t, signaler, &stubPasskeys{})
+
+	rec := processSignalRequest(t, srv, http.MethodPost, "/api/processes/42/terminate",
+		`{"startTicks":100}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("terminate status = %d, want 202: %s", rec.Code, rec.Body)
+	}
+	if signaler.calls != 1 || signaler.pid != 42 || signaler.sig != syscall.SIGTERM || signaler.start != 100 {
+		t.Fatalf("terminate call = %+v", signaler)
+	}
+
+	rec = processSignalRequest(t, srv, http.MethodPost, "/api/processes/42/kill",
+		`{"startTicks":100}`)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("kill status = %d, want 202: %s", rec.Code, rec.Body)
+	}
+	if signaler.calls != 2 || signaler.sig != syscall.SIGKILL {
+		t.Fatalf("kill call = %+v", signaler)
+	}
+}
+
+func TestProcessSignalRejectsMissingStartTicks(t *testing.T) {
+	t.Parallel()
+
+	signaler := &stubSignaler{}
+	srv := newSignalServer(t, signaler, &stubPasskeys{})
+	rec := processSignalRequest(t, srv, http.MethodPost, "/api/processes/42/terminate", `{}`)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body)
+	}
+	if signaler.calls != 0 {
+		t.Fatal("signal was sent without startTicks")
+	}
+}
+
+func TestProcessSignalMapsPolicyError(t *testing.T) {
+	t.Parallel()
+
+	signaler := &stubSignaler{err: procs.ErrSignalNotAllowed}
+	srv := newSignalServer(t, signaler, &stubPasskeys{})
+	rec := processSignalRequest(t, srv, http.MethodPost, "/api/processes/42/terminate",
+		`{"startTicks":100}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body)
+	}
+	var body errorBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Code != "process_not_allowed" {
+		t.Errorf("code = %q, want process_not_allowed", body.Code)
+	}
+}
+
+func TestProcessesMarkKillable(t *testing.T) {
+	t.Parallel()
+
+	lister := &stubProcs{list: procs.List{
+		TopCPU: []procs.Entry{
+			{PID: 42, Name: "sleep", Exe: "/usr/bin/sleep", StartTicks: 1},
+			{PID: 43, Name: "sshd", Exe: "/usr/sbin/sshd", StartTicks: 2},
+		},
+	}}
+	srv := newSignalServer(t, &stubSignaler{}, &stubPasskeys{})
+	srv.deps.Procs = lister
+	rec := processesGet(t, srv, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var body struct {
+		TopCPU []struct {
+			PID      int  `json:"pid"`
+			Killable bool `json:"killable"`
+		} `json:"topCPU"` //nolint:tagliatelle // контракт API.
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(body.TopCPU) != 2 || !body.TopCPU[0].Killable || body.TopCPU[1].Killable {
+		t.Errorf("killable flags = %+v", body.TopCPU)
 	}
 }

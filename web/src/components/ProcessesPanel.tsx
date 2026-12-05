@@ -1,8 +1,12 @@
 import { useState } from "react";
 
+import { humanizeError } from "../api/client";
+import { processesApi } from "../api/processes";
 import type { ProcessEntry } from "../api/types";
+import { usePasskey } from "../hooks/usePasskey";
 import { useProcesses } from "../hooks/useProcesses";
 import { formatBytes, formatClock, formatNumber } from "../lib/format";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 const cardClass =
 	"space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4";
@@ -10,74 +14,78 @@ const primaryButtonClass =
 	"rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-40";
 const secondaryButtonClass =
 	"rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-200 hover:border-slate-500 disabled:opacity-40";
+const dangerButtonClass =
+	"rounded-lg border border-rose-800 px-3 py-1.5 text-xs text-rose-300 hover:border-rose-500 disabled:opacity-40";
 
 type ProcessSort = "cpu" | "ram";
+type SignalAction = "terminate" | "kill";
 
 const sortOptions: readonly { value: ProcessSort; label: string }[] = [
 	{ value: "cpu", label: "По CPU" },
 	{ value: "ram", label: "По памяти" },
 ];
 
-function ProcessRow({ entry }: { entry: ProcessEntry }) {
+type SignalTarget = { entry: ProcessEntry; action: SignalAction };
+
+function ProcessCard({
+	entry,
+	busy,
+	onSignal,
+}: {
+	entry: ProcessEntry;
+	busy: boolean;
+	onSignal: (entry: ProcessEntry, action: SignalAction) => void;
+}) {
 	// У потоков ядра cmdline пуст: в подсказке остаётся хотя бы имя.
 	const command = entry.cmdline === "" ? entry.name : entry.cmdline;
 	return (
-		<tr className="border-t border-slate-800 align-top">
-			<td
-				className="max-w-0 truncate py-1.5 pr-2 text-slate-100"
-				title={command}
-			>
-				{entry.name}
-			</td>
-			<td className="py-1.5 pr-2 font-mono text-slate-500">{entry.pid}</td>
-			<td className="py-1.5 pr-2 tabular-nums text-slate-300">
-				{formatNumber(entry.cpu, 1)}%
-			</td>
-			<td className="py-1.5 pr-2 tabular-nums text-slate-400">
-				{formatBytes(entry.rss)}
-			</td>
-			{/* На узком экране колонка скрыта, но команда остаётся в title. */}
-			<td
-				className="hidden max-w-0 truncate py-1.5 text-slate-500 sm:table-cell"
+		<article className="rounded-lg border border-slate-800 bg-slate-950/40 p-2.5">
+			<div className="flex items-start justify-between gap-2">
+				<div className="min-w-0 flex-1">
+					<p className="truncate text-sm text-slate-100" title={command}>
+						{entry.name}
+						{entry.self ? (
+							<span className="ml-2 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+								панель
+							</span>
+						) : null}
+					</p>
+					<p className="mt-0.5 text-xs tabular-nums text-slate-400">
+						PID {entry.pid} · {formatNumber(entry.cpu, 1)}% ·{" "}
+						{formatBytes(entry.rss)}
+					</p>
+				</div>
+				<span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+					{entry.state}
+				</span>
+			</div>
+			<p
+				className="mt-1 line-clamp-2 break-all text-xs text-slate-500"
 				title={command}
 			>
 				{entry.cmdline === "" ? "—" : entry.cmdline}
-			</td>
-		</tr>
-	);
-}
-
-function ProcessTable({ entries }: { entries: ProcessEntry[] }) {
-	if (entries.length === 0) {
-		return <p className="text-sm text-slate-500">Процессов нет.</p>;
-	}
-	return (
-		<table className="w-full table-fixed text-left text-xs">
-			<thead>
-				<tr className="text-[11px] uppercase tracking-wide text-slate-500">
-					<th scope="col" className="pb-1 pr-2 font-medium">
-						Процесс
-					</th>
-					<th scope="col" className="w-14 pb-1 pr-2 font-medium">
-						PID
-					</th>
-					<th scope="col" className="w-16 pb-1 pr-2 font-medium">
-						CPU
-					</th>
-					<th scope="col" className="w-24 pb-1 pr-2 font-medium">
-						Память
-					</th>
-					<th scope="col" className="hidden pb-1 font-medium sm:table-cell">
-						Команда
-					</th>
-				</tr>
-			</thead>
-			<tbody>
-				{entries.map((entry) => (
-					<ProcessRow key={`${entry.pid}-${entry.name}`} entry={entry} />
-				))}
-			</tbody>
-		</table>
+			</p>
+			{entry.killable ? (
+				<div className="mt-2 flex flex-wrap gap-2">
+					<button
+						type="button"
+						onClick={() => onSignal(entry, "terminate")}
+						disabled={busy}
+						className={secondaryButtonClass}
+					>
+						Завершить
+					</button>
+					<button
+						type="button"
+						onClick={() => onSignal(entry, "kill")}
+						disabled={busy}
+						className={dangerButtonClass}
+					>
+						Убить
+					</button>
+				</div>
+			) : null}
+		</article>
 	);
 }
 
@@ -121,10 +129,50 @@ function SortSwitch({
 // клику, на монтирование запроса нет, автообновления тоже.
 export function ProcessesPanel() {
 	const processes = useProcesses();
+	const { withStepUp } = usePasskey();
 	const [sort, setSort] = useState<ProcessSort>("cpu");
+	const [target, setTarget] = useState<SignalTarget | null>(null);
+	const [sending, setSending] = useState(false);
+	const [feedback, setFeedback] = useState<{
+		tone: "ok" | "error";
+		text: string;
+	} | null>(null);
+
 	const list = processes.list;
 	const entries =
 		list === null ? [] : sort === "cpu" ? list.topCPU : list.topRAM;
+
+	async function sendSignal(entry: ProcessEntry, action: SignalAction) {
+		setSending(true);
+		setFeedback(null);
+		try {
+			await withStepUp(() =>
+				action === "terminate"
+					? processesApi.terminate(entry.pid, entry.startTicks)
+					: processesApi.kill(entry.pid, entry.startTicks),
+			);
+			setTarget(null);
+			setFeedback({
+				tone: "ok",
+				text:
+					action === "terminate"
+						? `SIGTERM отправлен процессу ${entry.name}`
+						: `SIGKILL отправлен процессу ${entry.name}`,
+			});
+			// Панель после сигнала сама завершится/перезапустится: список не
+			// обновляем, соединение всё равно оборвётся.
+			if (!entry.self) {
+				window.setTimeout(() => {
+					processes.refresh();
+				}, 400);
+			}
+		} catch (cause) {
+			setTarget(null);
+			setFeedback({ tone: "error", text: humanizeError(cause) });
+		} finally {
+			setSending(false);
+		}
+	}
 
 	return (
 		<section aria-labelledby="processes-title" className={cardClass}>
@@ -175,6 +223,19 @@ export function ProcessesPanel() {
 				</p>
 			) : null}
 
+			{feedback === null ? null : (
+				<p
+					role={feedback.tone === "error" ? "alert" : "status"}
+					className={
+						feedback.tone === "error"
+							? "text-sm text-rose-400"
+							: "text-sm text-emerald-400"
+					}
+				>
+					{feedback.text}
+				</p>
+			)}
+
 			{list === null && !processes.busy && processes.error === null ? (
 				<p className="text-sm text-slate-500">Нажмите „Обновить“</p>
 			) : null}
@@ -182,9 +243,62 @@ export function ProcessesPanel() {
 			{list === null ? null : (
 				<>
 					<SortSwitch sort={sort} onChange={setSort} />
-					<ProcessTable entries={entries} />
+					{entries.length === 0 ? (
+						<p className="text-sm text-slate-500">Процессов нет.</p>
+					) : (
+						<div className="space-y-2">
+							{entries.map((entry) => (
+								<ProcessCard
+									key={`${entry.pid}-${entry.name}`}
+									entry={entry}
+									busy={sending}
+									onSignal={(selected, action) =>
+										setTarget({ entry: selected, action })
+									}
+								/>
+							))}
+						</div>
+					)}
 				</>
 			)}
+
+			<ConfirmDialog
+				open={target !== null}
+				title={
+					target === null
+						? ""
+						: `${target.action === "terminate" ? "Завершить" : "Убить"} «${target.entry.name}» (PID ${target.entry.pid})?`
+				}
+				description={
+					target === null
+						? undefined
+						: [
+								target.action === "terminate"
+									? "Процесс получит SIGTERM и должен завершиться корректно."
+									: "Процесс будет убит без корректного завершения.",
+								target.entry.self
+									? target.action === "terminate"
+										? "Это сама панель: она остановится и не запустится автоматически. Включить можно только на сервере."
+										: "Это сама панель: systemd перезапустит её через несколько секунд."
+									: "",
+							]
+								.filter((part) => part !== "")
+								.join(" ")
+				}
+				confirmLabel={target?.action === "terminate" ? "Завершить" : "Убить"}
+				tone={target?.action === "kill" ? "danger" : "primary"}
+				busy={sending}
+				onCancel={() => {
+					if (!sending) {
+						setTarget(null);
+					}
+				}}
+				onConfirm={() => {
+					if (target !== null) {
+						void sendSignal(target.entry, target.action);
+					}
+				}}
+			/>
 		</section>
 	);
 }

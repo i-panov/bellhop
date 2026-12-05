@@ -6,7 +6,7 @@ Bellhop — один Go-бинарник под systemd; TLS и доступ с�
 | Файл | Что это |
 |---|---|
 | `bellhop.service` | unit systemd (`/etc/systemd/system/bellhop.service`) |
-| `bellhop.env.example` | пример окружения (`/etc/bellhop/bellhop.env`, 0600) |
+| `config.yaml.example` | пример YAML-конфига (`/etc/bellhop/config.yaml`, 0600) |
 | `Caddyfile` | сайт с TLS, HSTS и SSE-проксированием |
 | `install.sh` | установка/обновление/удаление |
 
@@ -42,13 +42,13 @@ sudo ./deploy/install.sh /path/to/bellhop
 ```
 
 Скрипт ставит `/usr/local/bin/bellhop` (0755), создаёт `/etc/bellhop` (0755) и
-`/var/lib/bellhop` (0700), копирует `bellhop.env.example` в
-`/etc/bellhop/bellhop.env` (0600, только если файла ещё нет), ставит unit и
+`/var/lib/bellhop` (0700), копирует `config.yaml.example` в
+`/etc/bellhop/config.yaml` (0600, только если файла ещё нет), ставит unit и
 делает `systemctl daemon-reload`. Первый запуск сервис не включает специально:
 сначала нужно вписать домен.
 
 ```bash
-sudo nano /etc/bellhop/bellhop.env   # BELLHOP_PUBLIC_URL=https://bellhop.example.com
+sudo nano /etc/bellhop/config.yaml   # public_url и scripts_dir
 sudo systemctl enable --now bellhop
 sudo systemctl status bellhop --no-pager
 ```
@@ -112,7 +112,7 @@ sudo systemctl restart bellhop
 это нужно для self-deploy из самой панели, где рестарт планируется отдельно
 после успешного завершения скрипта.
 
-`/etc/bellhop/bellhop.env` и `/var/lib/bellhop` при обновлении не трогаются.
+`/etc/bellhop/config.yaml` и `/var/lib/bellhop` при обновлении не трогаются.
 
 ## Удаление
 
@@ -128,10 +128,14 @@ sudo ./deploy/install.sh --uninstall --purge   # плюс /etc/bellhop и /var/l
   `NoNewPrivileges` — они запретили бы ровно эти действия. Периметр держится
   на сети, а не на sandbox: loopback-порт + Caddy + HSTS.
 - **Доступ только по QR-пейрингу.** Токен одноразовый и живёт
-  `BELLHOP_PAIR_TTL` (10m по умолчанию); не показывайте QR на стриме/скриншоте.
-- **HTTPS обязателен.** `BELLHOP_PUBLIC_URL` принимается только со схемой
+  `auth.pair_ttl` (10m по умолчанию); не показывайте QR на стриме/скриншоте.
+- **HTTPS обязателен.** `public_url` принимается только со схемой
   https, WebAuthn/passkeys вне secure context не работают. Не отключайте HSTS.
 - `/var/lib/bellhop` — 0700: там SQLite с сессиями и токенами, плюс логи
   запусков; бэкап делайте от root.
+- **Управление процессами выключено по умолчанию.** `processes.killable`
+  перечисляет имена или точные пути executable, которым разрешены
+  SIGTERM/SIGKILL; у остальных кнопок нет, и API их отклоняет. PID 1 и потоки
+  ядра запрещены всегда. Не добавляйте sshd, caddy и сетевые демоны.
 - После установки Caddy проверьте, что панель недоступна по
   `http://IP:8080` снаружи.

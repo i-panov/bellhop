@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- dashboard has many independent UI cases */
 import {
 	act,
 	fireEvent,
@@ -16,11 +17,11 @@ import type {
 	Script,
 	Snapshot,
 } from "../../api/types";
-import { formatBytes } from "../../lib/format";
 import {
 	type FetchHandler,
 	jsonResponse,
 	renderAt,
+	requestBody,
 	requestUrl,
 	stubFetch,
 } from "../../test/apiHarness";
@@ -144,6 +145,9 @@ const processList: ProcessList = {
 			cpu: 12.5,
 			rss: 20 * 1024 ** 2,
 			state: "S",
+			startTicks: 1,
+			killable: false,
+			self: false,
 		},
 		{
 			pid: 9,
@@ -152,6 +156,9 @@ const processList: ProcessList = {
 			cpu: 0,
 			rss: 0,
 			state: "S",
+			startTicks: 2,
+			killable: false,
+			self: false,
 		},
 	],
 	topRAM: [
@@ -162,6 +169,9 @@ const processList: ProcessList = {
 			cpu: 3,
 			rss: 512 * 1024 ** 2,
 			state: "S",
+			startTicks: 3,
+			killable: false,
+			self: false,
 		},
 		{
 			pid: 2,
@@ -170,6 +180,9 @@ const processList: ProcessList = {
 			cpu: 12.5,
 			rss: 20 * 1024 ** 2,
 			state: "S",
+			startTicks: 1,
+			killable: false,
+			self: false,
 		},
 	],
 };
@@ -178,6 +191,10 @@ const historyPrefix = "/api/metrics/history?range=";
 const shortDuration = /· 3 с/;
 const updatedAtPattern = /обновлено в \d{2}:\d{2}:\d{2}/;
 const minuteDuration = /· 1 мин 5 с/;
+const cpuPercentPattern = /12,5%/;
+const rss20Pattern = /20\s*МБ/;
+const rss512Pattern = /512\s*МБ/;
+const sigtermSentPattern = /SIGTERM отправлен/;
 
 function dashboardFetch(
 	options: {
@@ -433,10 +450,8 @@ describe("dashboard", () => {
 		await waitFor(() => expect(processCalls(fetchMock)).toBe(1));
 		const panel = screen.getByRole("region", { name: "Процессы" });
 		expect(await within(panel).findByText("bellhop")).toBeInTheDocument();
-		expect(within(panel).getByText("12,5%")).toBeInTheDocument();
-		expect(
-			within(panel).getByText(formatBytes(20 * 1024 ** 2)),
-		).toBeInTheDocument();
+		expect(within(panel).getByText(cpuPercentPattern)).toBeInTheDocument();
+		expect(within(panel).getByText(rss20Pattern)).toBeInTheDocument();
 		expect(
 			within(panel).getByText(".cache/smoke/bellhop serve"),
 		).toBeInTheDocument();
@@ -449,15 +464,43 @@ describe("dashboard", () => {
 		fireEvent.click(within(panel).getByRole("tab", { name: "По памяти" }));
 
 		expect(within(panel).getByText("postgres")).toBeInTheDocument();
-		expect(
-			within(panel).getByText(formatBytes(512 * 1024 ** 2)),
-		).toBeInTheDocument();
+		expect(within(panel).getByText(rss512Pattern)).toBeInTheDocument();
 		expect(
 			within(panel).getByText("postgres -D /var/lib/postgresql"),
 		).toBeInTheDocument();
 		expect(
 			within(panel).getByRole("tab", { name: "По памяти" }),
 		).toHaveAttribute("aria-selected", "true");
+	});
+
+	it("confirms and sends a signal for a killable process", async () => {
+		const list = structuredClone(processList);
+		list.topCPU[0].killable = true;
+		let body: unknown;
+		const base = dashboardFetch({ processes: () => jsonResponse(list) });
+		stubFetch((url, init) => {
+			if (url === "/api/processes/2/terminate" && init?.method === "POST") {
+				body = requestBody(init);
+				return new Response(null, { status: 202 });
+			}
+			return base(url, init);
+		});
+		await renderAt("/");
+		await screen.findByText("13%");
+
+		fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
+		const panel = screen.getByRole("region", { name: "Процессы" });
+		fireEvent.click(
+			await within(panel).findByRole("button", { name: "Завершить" }),
+		);
+
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Завершить" }));
+
+		expect(
+			await within(panel).findByText(sigtermSentPattern),
+		).toBeInTheDocument();
+		expect(body).toEqual({ startTicks: 1 });
 	});
 
 	it("shows the unavailable message with a retry on 503", async () => {

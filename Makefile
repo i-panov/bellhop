@@ -1,4 +1,5 @@
 GO ?= /usr/local/go/bin/go
+CONFIG ?= /etc/bellhop/config.yaml
 GOLANGCI_VERSION ?= v2.14.0
 GOBIN ?= $(shell $(GO) env GOPATH)/bin
 GOLANGCI ?= $(GOBIN)/golangci-lint
@@ -40,7 +41,7 @@ lint-install:
 	@test -x $(GOLANGCI) || GOBIN=$(GOBIN) $(GO) install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
 
 run:
-	$(GO) run ./cmd/bellhop serve
+	$(GO) run ./cmd/bellhop serve --config $(CONFIG)
 
 clean:
 	rm -rf bin internal/webui/dist

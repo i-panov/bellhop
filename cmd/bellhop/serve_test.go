@@ -106,10 +106,14 @@ func pairDevice(t *testing.T, baseURL, token string) string {
 }
 
 func TestRunServeRejectsInvalidConfig(t *testing.T) {
-	t.Setenv("BELLHOP_PUBLIC_URL", "http://insecure.test")
-	t.Setenv("BELLHOP_DATA_DIR", t.TempDir())
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	content := "public_url: http://insecure.test\nscripts_dir: " + dir + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
 
-	err := runServe(context.Background(), "")
+	err := run(context.Background(), []string{"serve", "--config", path}, io.Discard)
 	if err == nil {
 		t.Fatal("runServe with an http public url = nil, want error")
 	}

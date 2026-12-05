@@ -94,25 +94,25 @@ func TestPairLink(t *testing.T) {
 	}
 }
 
-func TestRunRejectsMissingEnvFile(t *testing.T) {
+func TestRunRejectsMissingConfig(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "missing.env")
-	err := run(context.Background(), []string{"pair", "--env-file", path}, io.Discard)
+	path := filepath.Join(t.TempDir(), "missing.yaml")
+	err := run(context.Background(), []string{"pair", "--config", path}, io.Discard)
 	if !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("run(pair --env-file missing) = %v, want fs.ErrNotExist", err)
+		t.Fatalf("run(pair --config missing) = %v, want fs.ErrNotExist", err)
 	}
-	if !strings.Contains(err.Error(), "pair: env file:") {
-		t.Errorf("run(pair --env-file missing) = %q, want env file context", err)
+	if !strings.Contains(err.Error(), "pair: config:") {
+		t.Errorf("run(pair --config missing) = %q, want config context", err)
 	}
 }
 
-func TestRunRejectsEmptyEnvFileFlag(t *testing.T) {
+func TestRunRejectsEmptyConfigFlag(t *testing.T) {
 	t.Parallel()
 
-	err := run(context.Background(), []string{"serve", "--env-file="}, io.Discard)
-	if !errors.Is(err, errEnvFileEmpty) {
-		t.Fatalf("run(serve --env-file=) = %v, want errors.Is(_, errEnvFileEmpty)", err)
+	err := run(context.Background(), []string{"serve", "--config="}, io.Discard)
+	if !errors.Is(err, errConfigEmpty) {
+		t.Fatalf("run(serve --config=) = %v, want errors.Is(_, errConfigEmpty)", err)
 	}
 }
 
@@ -123,8 +123,8 @@ func TestRunHelp(t *testing.T) {
 	if err := run(context.Background(), []string{"serve", "--help"}, &buf); err != nil {
 		t.Fatalf("run(serve --help) = %v, want nil", err)
 	}
-	if !strings.Contains(buf.String(), "--env-file") {
-		t.Fatalf("usage has no --env-file flag:\n%s", buf.String())
+	if !strings.Contains(buf.String(), "--config") {
+		t.Fatalf("usage has no --config flag:\n%s", buf.String())
 	}
 }
 

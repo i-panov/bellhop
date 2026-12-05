@@ -24,11 +24,7 @@ func pairLink(publicURL, token string) string {
 // runPair создаёт одноразовый токен, печатает QR-код и ссылку пейринга.
 // Команда работает с боевой базой из cfg.DataDir: сервер увидит токен,
 // созданный отдельным процессом.
-func runPair(ctx context.Context, out io.Writer) error {
-	cfg, err := config.Load()
-	if err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
+func runPair(ctx context.Context, cfg config.Config, out io.Writer) error {
 	if err := os.MkdirAll(cfg.DataDir, dataDirMode); err != nil {
 		return fmt.Errorf("data dir %q: %w", cfg.DataDir, err)
 	}

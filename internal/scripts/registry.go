@@ -101,7 +101,7 @@ func (r *Registry) normalizePath(raw string) (string, error) {
 	}
 
 	if r.dir == "" {
-		return "", &ValidationError{Message: "Не настроена папка скриптов (BELLHOP_SCRIPTS_DIR)"}
+		return "", &ValidationError{Message: "Не настроена папка скриптов (scripts_dir)"}
 	}
 
 	path := filepath.Clean(raw)

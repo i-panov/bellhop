@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"bellhop/internal/metrics"
@@ -44,6 +45,8 @@ const (
 	statStimeIndex  = 12
 	statCutimeIndex = 13
 	statCstimeIndex = 14
+	// statStartTimeIndex — starttime в полях после comm.
+	statStartTimeIndex = 19
 )
 
 // Ошибки разбора строк procfs; в рабочей системе они означают, что формат
@@ -72,6 +75,16 @@ type Entry struct {
 	RSS uint64 `json:"rss"`
 	// State — состояние процесса из stat: R, S, D, Z и так далее.
 	State string `json:"state"`
+	// StartTicks — время старта из stat: нужно, чтобы не убить процесс,
+	// занявший тот же PID после завершения исходного.
+	StartTicks uint64 `json:"startTicks"`
+	// Exe — путь executable из /proc/<pid>/exe; наружу не отдаётся, по нему
+	// проверяется allowlist.
+	Exe string `json:"-"`
+	// Killable — разрешён ли сигнал политикой; заполняет HTTP-слой.
+	Killable bool `json:"killable"`
+	// Self — это процесс самой панели.
+	Self bool `json:"self"`
 }
 
 // List — срез процессов на момент GeneratedAt. TopCPU и TopRAM — разные
@@ -106,6 +119,8 @@ type Reader struct {
 	cached    List
 	cachedErr error
 	hasCache  bool
+	// kill — тестовый шов для сигналов; nil означает syscall.Kill.
+	kill func(pid int, sig syscall.Signal) error
 }
 
 // NewReader возвращает читатель procfs. Пустой root означает DefaultRoot;
@@ -115,7 +130,7 @@ func NewReader(root string) *Reader {
 		root = DefaultRoot
 	}
 
-	return &Reader{procRoot: root, pause: defaultPause}
+	return &Reader{procRoot: root, pause: defaultPause, kill: syscall.Kill}
 }
 
 // Read собирает срез процессов. Параллельные вызовы сериализуются: пока один
@@ -242,21 +257,25 @@ func readEntry(root string, pid int, before, totalDelta uint64) (Entry, bool) {
 	if cmdlineErr != nil {
 		rawCmdline = nil
 	}
+	exe, _ := os.Readlink(filepath.Join(dir, "exe"))
 
 	return Entry{
-		PID:     pid,
-		Name:    name,
-		Cmdline: formatCmdline(rawCmdline),
-		CPU:     cpuPercent(before, stat.ticks, totalDelta),
-		RSS:     parseRSS(status),
-		State:   stat.state,
+		PID:        pid,
+		Name:       name,
+		Cmdline:    formatCmdline(rawCmdline),
+		CPU:        cpuPercent(before, stat.ticks, totalDelta),
+		RSS:        parseRSS(status),
+		State:      stat.state,
+		StartTicks: stat.startTicks,
+		Exe:        exe,
 	}, true
 }
 
 // statSample — поля /proc/<pid>/stat, нужные списку процессов.
 type statSample struct {
-	state string
-	ticks uint64
+	state      string
+	ticks      uint64
+	startTicks uint64
 }
 
 // readStat читает и разбирает строку stat одного процесса.
@@ -292,8 +311,16 @@ func parseStat(data []byte) (statSample, error) {
 		}
 		ticks += value
 	}
+	startTicks := uint64(0)
+	if len(fields) > statStartTimeIndex {
+		value, err := strconv.ParseUint(fields[statStartTimeIndex], 10, 64)
+		if err != nil {
+			return statSample{}, fmt.Errorf("parse starttime: %w", err)
+		}
+		startTicks = value
+	}
 
-	return statSample{state: fields[0], ticks: ticks}, nil
+	return statSample{state: fields[0], ticks: ticks, startTicks: startTicks}, nil
 }
 
 // readComm читает короткое имя процесса.

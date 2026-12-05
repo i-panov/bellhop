@@ -135,6 +135,9 @@ export type ProcessEntry = {
 	cpu: number;
 	rss: number;
 	state: string;
+	startTicks: number;
+	killable: boolean;
+	self: boolean;
 };
 
 // ProcessList — два среза одного и того же списка процессов: по CPU и по

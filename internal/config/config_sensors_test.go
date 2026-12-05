@@ -11,30 +11,25 @@ import (
 )
 
 func TestLoadSensorDefaults(t *testing.T) {
-	isolateEnv(t)
-	setPublicURL(t)
+	t.Parallel()
 
-	cfg, err := config.Load()
+	cfg, err := config.Load(writeConfig(t, baseConfig(t, "")))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if !cfg.SensorsEnabled {
-		t.Error("SensorsEnabled = false, want true by default")
-	}
-	if !cfg.SMARTEnabled {
-		t.Error("SMARTEnabled = false, want true by default")
+	if !cfg.SensorsEnabled || !cfg.SMARTEnabled {
+		t.Error("sensors and smart must be enabled by default")
 	}
 	if len(cfg.PingTargets) != 0 {
-		t.Errorf("PingTargets = %v, want empty (auto discovery)", cfg.PingTargets)
+		t.Errorf("PingTargets = %v, want empty", cfg.PingTargets)
 	}
 }
 
 func TestLoadPingTargets(t *testing.T) {
-	isolateEnv(t)
-	setPublicURL(t)
-	t.Setenv("BELLHOP_PING_TARGETS", " 1.1.1.1 , 192.168.0.1,,example.com ")
+	t.Parallel()
 
-	cfg, err := config.Load()
+	body := baseConfig(t, "sensors:\n  ping_targets: [1.1.1.1, 192.168.0.1, example.com]\n")
+	cfg, err := config.Load(writeConfig(t, body))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
@@ -50,51 +45,37 @@ func TestLoadPingTargets(t *testing.T) {
 }
 
 func TestLoadSensorSwitches(t *testing.T) {
-	isolateEnv(t)
-	setPublicURL(t)
-	t.Setenv("BELLHOP_SENSORS_ENABLED", "false")
-	t.Setenv("BELLHOP_SMART_ENABLED", "false")
+	t.Parallel()
 
-	cfg, err := config.Load()
+	body := baseConfig(t, "sensors:\n  enabled: false\n  smart_enabled: false\n")
+	cfg, err := config.Load(writeConfig(t, body))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.SensorsEnabled {
-		t.Error("SensorsEnabled = true, want false from env")
-	}
-	if cfg.SMARTEnabled {
-		t.Error("SMARTEnabled = true, want false from env")
-	}
-}
-
-func TestLoadRejectsInvalidSensorSwitches(t *testing.T) {
-	isolateEnv(t)
-	setPublicURL(t)
-	t.Setenv("BELLHOP_SENSORS_ENABLED", "maybe")
-
-	if _, err := config.Load(); !errors.Is(err, errs.ErrInvalid) {
-		t.Fatalf("Load() error = %v, want errs.ErrInvalid", err)
+	if cfg.SensorsEnabled || cfg.SMARTEnabled {
+		t.Error("sensors and smart must be false from config")
 	}
 }
 
 func TestLoadRejectsInvalidPingTargets(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name   string
 		target string
 	}{
-		{name: "space", target: "bad target"},
-		{name: "port", target: "1.1.1.1:8080"},
-		{name: "empty label", target: "example..com"},
-		{name: "leading hyphen", target: "-example.com"},
-		{name: "too many", target: strings.Join(makeTargets(11), ",")},
+		{name: "space", target: "'bad target'"},
+		{name: "port", target: "'1.1.1.1:8080'"},
+		{name: "empty label", target: "'example..com'"},
+		{name: "leading hyphen", target: "'-example.com'"},
+		{name: "too many", target: strings.Join(makeTargets(11), ", ")},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			isolateEnv(t)
-			setPublicURL(t)
-			t.Setenv("BELLHOP_PING_TARGETS", testCase.target)
+			t.Parallel()
 
-			if _, err := config.Load(); !errors.Is(err, errs.ErrInvalid) {
+			body := baseConfig(t, "sensors:\n  ping_targets: ["+testCase.target+"]\n")
+			if _, err := config.Load(writeConfig(t, body)); !errors.Is(err, errs.ErrInvalid) {
 				t.Fatalf("Load() error = %v, want errs.ErrInvalid", err)
 			}
 		})
@@ -102,11 +83,10 @@ func TestLoadRejectsInvalidPingTargets(t *testing.T) {
 }
 
 func TestLoadAcceptsTenPingTargets(t *testing.T) {
-	isolateEnv(t)
-	setPublicURL(t)
-	t.Setenv("BELLHOP_PING_TARGETS", strings.Join(makeTargets(10), ","))
+	t.Parallel()
 
-	cfg, err := config.Load()
+	body := baseConfig(t, "sensors:\n  ping_targets: ["+strings.Join(makeTargets(10), ", ")+"]\n")
+	cfg, err := config.Load(writeConfig(t, body))
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}

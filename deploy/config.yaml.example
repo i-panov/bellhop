@@ -1,0 +1,60 @@
+# Конфигурация Bellhop: /etc/bellhop/config.yaml (0600, владелец root).
+#
+# Формат — YAML, ключи в нижнем регистре. Неизвестный ключ — ошибка запуска:
+# опечатка не должна молча игнорироваться.
+#
+# После правки: sudo systemctl restart bellhop
+# Проверка конфига: sudo -u root /usr/local/bin/bellhop serve --config /etc/bellhop/config.yaml
+# (сервис уже занимает порт, поэтому для проверки достаточно ошибок разбора).
+
+listen: 127.0.0.1:8080
+
+# Публичный адрес панели. Обязателен, схема https (http — только loopback).
+# Хост должен совпадать с сайтом в Caddyfile: на нём строятся ссылки пейринга
+# и WebAuthn-церемонии.
+public_url: https://bellhop.example.com
+
+# SQLite (bellhop.db) и runs/ с логами запусков. Абсолютный путь.
+data_dir: /var/lib/bellhop
+
+# Папка с исполняемыми скриптами. Обязательна. В панели видны только непустые
+# файлы верхнего уровня с битом +x; подпапки игнорируются, симлинк на файл
+# разрешён.
+scripts_dir: /srv/bellhop/scripts
+
+docker_host: unix:///var/run/docker.sock
+
+# Доверять X-Forwarded-For/Proto от Caddy на этом же хосте.
+trust_proxy: true
+
+run:
+  # PATH и HOME запускаемых скриптов (не самого сервиса).
+  path: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  home: /root
+  # Предел лога одного запуска в байтах (10 MiB).
+  log_max_bytes: 10485760
+
+auth:
+  pair_ttl: 10m
+  session_ttl: 720h
+  stepup_ttl: 5m
+
+metrics:
+  interval: 5s
+  retention:
+    ten_seconds: 6h
+    one_minute: 168h
+    ten_minutes: 1440h
+    one_hour: 17520h
+
+sensors:
+  enabled: true
+  smart_enabled: true
+  # Пусто — шлюз по умолчанию и 1.1.1.1; можно перечислить до 10 целей.
+  ping_targets: []
+
+processes:
+  # Белый список процессов, которым панель может послать SIGTERM/SIGKILL.
+  # Пусто — управление процессами выключено. Элемент без / совпадает с именем
+  # процесса, с / — с точным путём executable. PID 1 и потоки ядра запрещены.
+  killable: []

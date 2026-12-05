@@ -128,6 +128,7 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 	if sensors != nil {
 		series = st
 	}
+	procReader := procs.NewReader("")
 	deps := httpapi.Deps{
 		Version:      version.Info(),
 		Logger:       slog.Default(),
@@ -141,7 +142,9 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 		LocalMode:    cfg.LocalMode,
 		Store:        st,
 		Settings:     st,
-		Procs:        procs.NewReader(""),
+		Procs:        procReader,
+		ProcSignals:  procReader,
+		KillPolicy:   procs.NewSignalPolicy(cfg.KillableProcs),
 		Sensors:      sensors,
 		Series:       series,
 		Registry:     scripts.NewRegistry(cfg.ScriptsDir),
@@ -370,24 +373,14 @@ func pruneRunsLoop(ctx context.Context, st *store.Store, logger *slog.Logger) {
 
 // runServe поднимает сервис по настройкам окружения и работает до отмены ctx
 // или сигнала SIGINT/SIGTERM, после чего мягко гасит HTTP, запуски и сэмплер.
-func runServe(ctx context.Context, envFile string) error {
+func runServe(ctx context.Context, cfg config.Config, configPath string) error {
 	logger := slog.Default()
-	if envFile != "" {
-		logger.Info("using env file", "path", envFile)
-	}
-
-	cfg, err := config.Load()
-	if err != nil {
-		if envFile != "" {
-			return fmt.Errorf("config (env file %s): %w", envFile, err)
-		}
-		return fmt.Errorf("config: %w", err)
-	}
+	logger.Info("using config file", "path", configPath)
 	if cfg.LocalMode {
 		logger.Warn(localModeWarning(), "public_url", cfg.PublicURL)
 	}
 	if !listenOnLoopback(cfg.Listen) {
-		logger.Warn("BELLHOP_LISTEN is not loopback: expose the panel through the reverse proxy only",
+		logger.Warn("listen is not loopback: expose the panel through the reverse proxy only",
 			"listen", cfg.Listen)
 	}
 

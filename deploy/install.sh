@@ -10,7 +10,7 @@
 # Флаги: --uninstall, --purge, --no-systemd, --help.
 #
 # Скрипт идемпотентен: повторный запуск обновляет бинарник и unit, но не
-# трогает /etc/bellhop/bellhop.env и /var/lib/bellhop (это данные и ручные
+# трогает /etc/bellhop/config.yaml и /var/lib/bellhop (это данные и ручные
 # настройки). Если сервис уже запущен — он перезапускается на новом бинарнике.
 #
 # ROOT_PREFIX (по умолчанию пусто) приписывается ко всем абсолютным путям,
@@ -67,7 +67,7 @@ usage() {
 Что ставится:
   /usr/local/bin/bellhop                    0755
   /etc/bellhop                              0755
-  /etc/bellhop/bellhop.env                  0600 (только если файла нет)
+  /etc/bellhop/config.yaml                  0600 (только если файла нет)
   /var/lib/bellhop                          0700
   /etc/systemd/system/bellhop.service       0644
 EOF
@@ -112,7 +112,7 @@ rooted() { printf '%s%s' "$ROOT_PREFIX" "$1"; }
 BIN_DEST="$(rooted /usr/local/bin/bellhop)"
 UNIT_DEST="$(rooted /etc/systemd/system/bellhop.service)"
 CONF_DIR="$(rooted /etc/bellhop)"
-ENV_DEST="$CONF_DIR/bellhop.env"
+CONFIG_DEST="$CONF_DIR/config.yaml"
 DATA_DIR="$(rooted /var/lib/bellhop)"
 
 have_systemd() { (( NO_SYSTEMD == 0 )) && command -v systemctl >/dev/null 2>&1; }
@@ -136,7 +136,7 @@ install_tree() {
 	[[ -x "$BIN_SRC" ]] || die "бинарник $BIN_SRC не исполняемый: chmod +x"
 	command -v install >/dev/null 2>&1 || die "нет утилиты install (пакет coreutils)"
 	[[ -f "$SCRIPT_DIR/bellhop.service" ]] || die "нет $SCRIPT_DIR/bellhop.service"
-	[[ -f "$SCRIPT_DIR/bellhop.env.example" ]] || die "нет $SCRIPT_DIR/bellhop.env.example"
+	[[ -f "$SCRIPT_DIR/config.yaml.example" ]] || die "нет $SCRIPT_DIR/config.yaml.example"
 
 	printf '==> бинарник\n'
 	install -Dm755 "$BIN_SRC" "$BIN_DEST"
@@ -149,15 +149,15 @@ install_tree() {
 	say "$DATA_DIR (0700)"
 
 	printf '==> конфигурация\n'
-	if [[ -e "$ENV_DEST" ]]; then
-		say "$ENV_DEST уже есть — не трогаю (правка вручную)"
+	if [[ -e "$CONFIG_DEST" ]]; then
+		say "$CONFIG_DEST уже есть — не трогаю (правка вручную)"
 	else
-		install -m 0600 "$SCRIPT_DIR/bellhop.env.example" "$ENV_DEST"
-		say "$ENV_DEST (0600) — скопирован из примера"
-		warn "впишите реальный домен в BELLHOP_PUBLIC_URL: сейчас там bellhop.example.com"
+		install -m 0600 "$SCRIPT_DIR/config.yaml.example" "$CONFIG_DEST"
+		say "$CONFIG_DEST (0600) — скопирован из примера"
+		warn "впишите public_url и scripts_dir: сейчас там примерные значения"
 	fi
-	if grep -q 'bellhop\.example\.com' "$ENV_DEST" 2>/dev/null; then
-		warn "BELLHOP_PUBLIC_URL всё ещё указывает на bellhop.example.com — сервис не пройдёт валидацию конфига"
+	if grep -q 'bellhop\.example\.com' "$CONFIG_DEST" 2>/dev/null; then
+		warn "public_url всё ещё указывает на bellhop.example.com — сервис не пройдёт валидацию конфига"
 	fi
 
 	printf '==> unit systemd\n'
@@ -225,13 +225,13 @@ uninstall_tree() {
 
 next_steps() {
 	printf '\nГотово. Дальше:\n'
-	printf '  1. Проверьте %s: BELLHOP_PUBLIC_URL = https://<ваш-домен>\n' "$ENV_DEST"
+	printf '  1. Проверьте %s: public_url и scripts_dir\n' "$CONFIG_DEST"
 	printf '     (без https панель не стартует; домен должен совпадать с сайтом в Caddyfile).\n'
 	printf '  2. sudo systemctl enable --now bellhop\n'
 	printf '  3. sudo systemctl status bellhop --no-pager\n'
 	printf '  4. Пейринг — QR на экран, сканировать телефоном (токен одноразовый):\n'
 	if [[ -n "$ROOT_PREFIX" ]]; then
-		printf '       %s pair --env-file %s\n' "$BIN_DEST" "$ENV_DEST"
+		printf '       %s pair --config %s\n' "$BIN_DEST" "$CONFIG_DEST"
 	else
 		printf '       sudo %s pair\n' "$BIN_DEST"
 	fi

@@ -189,6 +189,19 @@ describe("script detail", () => {
 	it("shows the passkey hint when saving needs step-up without a passkey", async () => {
 		let patchPosts = 0;
 		stubFetch((url, init) => {
+			if (url === "/api/scripts/files") {
+				return jsonResponse({
+					dir: "/home/ilya/scripts",
+					files: [
+						{
+							name: "backup.sh",
+							path: script.path,
+							size: 12,
+							modifiedAt: "2025-01-01T00:00:00Z",
+						},
+					],
+				});
+			}
 			if (url === "/api/session") {
 				return jsonResponse({ deviceName: "Pixel" });
 			}
@@ -222,6 +235,19 @@ describe("script detail", () => {
 	it("retries the save after a successful step-up", async () => {
 		let patchPosts = 0;
 		stubFetch((url, init) => {
+			if (url === "/api/scripts/files") {
+				return jsonResponse({
+					dir: "/home/ilya/scripts",
+					files: [
+						{
+							name: "backup.sh",
+							path: script.path,
+							size: 12,
+							modifiedAt: "2025-01-01T00:00:00Z",
+						},
+					],
+				});
+			}
 			if (url === "/api/session") {
 				return jsonResponse({ deviceName: "Pixel" });
 			}
@@ -261,6 +287,19 @@ describe("script detail", () => {
 	it("resets the form when the route id changes", async () => {
 		const other: Script = { ...script, id: 43, name: "Очистка" };
 		stubFetch((url) => {
+			if (url === "/api/scripts/files") {
+				return jsonResponse({
+					dir: "/home/ilya/scripts",
+					files: [
+						{
+							name: "backup.sh",
+							path: script.path,
+							size: 12,
+							modifiedAt: "2025-01-01T00:00:00Z",
+						},
+					],
+				});
+			}
 			if (url === "/api/session") {
 				return jsonResponse({ deviceName: "Pixel" });
 			}

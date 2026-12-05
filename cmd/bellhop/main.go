@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"bellhop/internal/config"
 	"bellhop/internal/version"
 )
 
@@ -18,6 +19,8 @@ var (
 	errUnexpectedArgs = errors.New("unexpected arguments")
 	// errUnknownCommand — подкоманда не входит в известный набор.
 	errUnknownCommand = errors.New("unknown command")
+	// errConfigEmpty — флаг --config передан без пути.
+	errConfigEmpty = errors.New("--config needs a non-empty path")
 )
 
 func main() {
@@ -48,7 +51,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return nil
 	case "serve", "pair":
-		envFile, err := parseOptions(command, rest)
+		configPath, err := parseOptions(command, rest)
 		if errors.Is(err, flag.ErrHelp) {
 			return usage(out)
 		}
@@ -56,29 +59,24 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 
-		loaded, err := resolveEnvFile(envFile)
+		cfg, err := config.Load(configPath)
 		if err != nil {
-			return fmt.Errorf("%s: env file: %w", command, err)
+			return fmt.Errorf("%s: config: %w", command, err)
 		}
 		if command == "pair" {
-			if envFile == "" && loaded != "" {
-				if _, err := fmt.Fprintf(os.Stderr, "bellhop: env file %s\n", loaded); err != nil {
-					return fmt.Errorf("write env file notice: %w", err)
-				}
-			}
-			return runPair(ctx, out)
+			return runPair(ctx, cfg, out)
 		}
-		return runServe(ctx, loaded)
+		return runServe(ctx, cfg, configPath)
 	default:
 		return fmt.Errorf("%w %q (want version, serve, pair)", errUnknownCommand, command)
 	}
 }
 
-// parseOptions разбирает флаги подкоманды и возвращает путь к env-файлу.
+// parseOptions разбирает флаги подкоманды и возвращает путь к YAML-конфигу.
 func parseOptions(command string, args []string) (string, error) {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	envFile := flags.String("env-file", "", "read configuration from this file")
+	configPath := flags.String("config", config.DefaultPath, "read configuration from this YAML file")
 
 	if err := flags.Parse(args); err != nil {
 		return "", fmt.Errorf("%s: %w", command, err)
@@ -86,23 +84,23 @@ func parseOptions(command string, args []string) (string, error) {
 
 	explicit := false
 	flags.Visit(func(option *flag.Flag) {
-		if option.Name == "env-file" {
+		if option.Name == "config" {
 			explicit = true
 		}
 	})
-	if explicit && *envFile == "" {
-		return "", fmt.Errorf("%s: %w", command, errEnvFileEmpty)
+	if explicit && *configPath == "" {
+		return "", fmt.Errorf("%s: %w", command, errConfigEmpty)
 	}
 	if flags.NArg() > 0 {
 		return "", fmt.Errorf("%s: %w %q", command, errUnexpectedArgs, flags.Args())
 	}
 
-	return *envFile, nil
+	return *configPath, nil
 }
 
 // usage печатает краткую справку по командам и флагам.
 func usage(out io.Writer) error {
-	const text = `Использование: bellhop [serve|pair] [--env-file PATH]
+	const text = `Использование: bellhop [serve|pair] [--config PATH]
                bellhop version
 
 Команды:
@@ -111,9 +109,7 @@ func usage(out io.Writer) error {
   version  напечатать версию
 
 Флаги (serve, pair):
-  --env-file PATH  прочитать конфигурацию из PATH; без флага ищется
-                   .env рядом с бинарником, затем
-                   /etc/bellhop/bellhop.env (первый найденный)
+  --config PATH  YAML-конфиг; по умолчанию /etc/bellhop/config.yaml
 `
 	if _, err := fmt.Fprint(out, text); err != nil {
 		return fmt.Errorf("write usage: %w", err)

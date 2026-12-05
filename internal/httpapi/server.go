@@ -19,6 +19,7 @@ import (
 
 	"bellhop/internal/dockerx"
 	"bellhop/internal/metrics"
+	"bellhop/internal/procs"
 	"bellhop/internal/push"
 	"bellhop/internal/scripts"
 	"bellhop/internal/store"
@@ -76,6 +77,11 @@ type Deps struct {
 	// Procs необязателен: без него /api/processes отвечает 503
 	// proc_unavailable, а остальная панель работает.
 	Procs ProcLister
+	// ProcSignals необязателен: без него сигналы процессам отвечают 503.
+	ProcSignals ProcSignaler
+	// KillPolicy — allowlist процессов для SIGTERM/SIGKILL. Пустая политика
+	// запрещает сигналы всем.
+	KillPolicy procs.SignalPolicy
 	// Sensors необязателен: без него /api/sensors отвечает 503
 	// sensors_unavailable (сбор датчиков выключен в конфиге).
 	Sensors *metrics.Sensors
@@ -84,9 +90,9 @@ type Deps struct {
 	// Settings — хранилище настроек панели (период опроса метрик); nil
 	// означает Deps.Store, потому что база уже реализует этот интерфейс.
 	Settings SettingsStore
-	// PublicOrigin — хост публичного адреса панели (BELLHOP_PUBLIC_URL без
-	// схемы). Проверка Origin принимает его наравне с Host запроса: за
-	// обратным прокси они могут различаться.
+	// PublicOrigin — хост публичного адреса панели (public_url без схемы).
+	// Проверка Origin принимает его наравне с Host запроса: за обратным
+	// прокси они могут различаться.
 	PublicOrigin string
 	// LocalMode выключает флаг Secure у cookie сессии: панель демонстрируется
 	// по plain HTTP на loopback. Флаг приходит явно из config.Config.LocalMode,
@@ -243,6 +249,8 @@ func (srv *Server) routes() {
 	srv.mux.HandleFunc("GET /api/stream/events", srv.requireSession(srv.handleEventsStream))
 	srv.mux.HandleFunc("GET /api/runs/active", srv.requireSession(srv.handleActiveRuns))
 	srv.mux.HandleFunc("GET /api/processes", srv.requireSession(srv.handleProcesses))
+	srv.mux.HandleFunc("POST /api/processes/{pid}/terminate", srv.requireSession(srv.handleProcessTerminate))
+	srv.mux.HandleFunc("POST /api/processes/{pid}/kill", srv.requireSession(srv.handleProcessKill))
 	srv.mux.HandleFunc("GET /api/settings", srv.requireSession(srv.handleSettings))
 	srv.mux.HandleFunc("PUT /api/settings/metrics", srv.requireSession(srv.handleSetMetrics))
 	srv.mux.HandleFunc("POST /api/pair", srv.handlePair)

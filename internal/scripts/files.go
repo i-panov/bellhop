@@ -29,7 +29,7 @@ type FileList struct {
 // исполняемый файл разрешён, даже если цель лежит вне папки.
 func (r *Registry) ListFiles() (FileList, error) {
 	if r.dir == "" {
-		return FileList{}, &ValidationError{Message: "Не настроена папка скриптов (BELLHOP_SCRIPTS_DIR)"}
+		return FileList{}, &ValidationError{Message: "Не настроена папка скриптов (scripts_dir)"}
 	}
 
 	entries, err := os.ReadDir(r.dir)

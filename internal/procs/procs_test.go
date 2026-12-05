@@ -2,6 +2,7 @@ package procs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -376,5 +378,107 @@ func TestReadUnavailableRoot(t *testing.T) {
 
 	if _, err := (&Reader{procRoot: t.TempDir()}).Read(t.Context()); err == nil {
 		t.Fatal("Read(empty root) = nil, want error")
+	}
+}
+
+func TestSignalPolicyAllows(t *testing.T) {
+	t.Parallel()
+
+	policy := NewSignalPolicy([]string{"sleep", "/usr/bin/make"})
+	if !policy.Allows("/usr/bin/sleep", "sleep") {
+		t.Error("name match failed")
+	}
+	if !policy.Allows("/usr/bin/make", "make") {
+		t.Error("path match failed")
+	}
+	if !policy.Allows("/usr/bin/make (deleted)", "make") {
+		t.Error("deleted suffix must be stripped")
+	}
+	if policy.Allows("/usr/bin/sshd", "sshd") {
+		t.Error("sshd must not be allowed")
+	}
+	if NewSignalPolicy(nil).Allows("/usr/bin/sleep", "sleep") {
+		t.Error("empty policy must deny everything")
+	}
+}
+
+func TestSignalProtected(t *testing.T) {
+	t.Parallel()
+
+	reader := NewReader(t.TempDir())
+	err := reader.Signal(t.Context(), 1, syscall.SIGTERM, 1, NewSignalPolicy([]string{"systemd"}))
+	if !errors.Is(err, ErrSignalProtected) {
+		t.Fatalf("Signal(pid 1) = %v, want ErrSignalProtected", err)
+	}
+}
+
+func TestSignalNotAllowed(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	pidDir := filepath.Join(root, "42")
+	if err := os.Mkdir(pidDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	stat := "42 (sleep) S " + strings.Repeat("0 ", 18) + "100\n"
+	if err := os.WriteFile(filepath.Join(pidDir, "stat"), []byte(stat), 0o600); err != nil {
+		t.Fatalf("write stat: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "comm"), []byte("sleep\n"), 0o600); err != nil {
+		t.Fatalf("write comm: %v", err)
+	}
+	reader := &Reader{procRoot: root, kill: func(int, syscall.Signal) error { return nil }}
+	err := reader.Signal(t.Context(), 42, syscall.SIGTERM, 100, NewSignalPolicy(nil))
+	if !errors.Is(err, ErrSignalNotAllowed) {
+		t.Fatalf("Signal() = %v, want ErrSignalNotAllowed", err)
+	}
+}
+
+func TestSignalChanged(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	pidDir := filepath.Join(root, "42")
+	if err := os.Mkdir(pidDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	stat := "42 (sleep) S " + strings.Repeat("0 ", 18) + "100\n"
+	if err := os.WriteFile(filepath.Join(pidDir, "stat"), []byte(stat), 0o600); err != nil {
+		t.Fatalf("write stat: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pidDir, "comm"), []byte("sleep\n"), 0o600); err != nil {
+		t.Fatalf("write comm: %v", err)
+	}
+	reader := &Reader{procRoot: root, kill: func(int, syscall.Signal) error { return nil }}
+	err := reader.Signal(t.Context(), 42, syscall.SIGTERM, 999, NewSignalPolicy([]string{"sleep"}))
+	if !errors.Is(err, ErrSignalChanged) {
+		t.Fatalf("Signal() = %v, want ErrSignalChanged", err)
+	}
+}
+
+func TestSignalSendsConfiguredSignal(t *testing.T) {
+	t.Parallel()
+
+	pid := os.Getpid()
+	stat, err := readStat(filepath.Join(DefaultRoot, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		t.Fatalf("read own stat: %v", err)
+	}
+	comm, err := readComm(filepath.Join(DefaultRoot, strconv.Itoa(pid), "comm"))
+	if err != nil {
+		t.Fatalf("read own comm: %v", err)
+	}
+	var gotPID int
+	var gotSignal syscall.Signal
+	reader := &Reader{procRoot: DefaultRoot, kill: func(pid int, sig syscall.Signal) error {
+		gotPID, gotSignal = pid, sig
+		return nil
+	}}
+	if err := reader.Signal(t.Context(), pid, syscall.SIGKILL, stat.startTicks,
+		NewSignalPolicy([]string{comm})); err != nil {
+		t.Fatalf("Signal() error = %v", err)
+	}
+	if gotPID != pid || gotSignal != syscall.SIGKILL {
+		t.Errorf("kill = (%d, %v), want (%d, SIGKILL)", gotPID, gotSignal, pid)
 	}
 }

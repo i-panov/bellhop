@@ -127,7 +127,7 @@ func killGroup(cmd *exec.Cmd) {
 }
 
 // environ собирает окружение дочернего процесса из белого списка: PATH, HOME,
-// LANG и TZ. Окружение панели (BELLHOP_*, DSH_* и прочее) не наследуется,
+// LANG и TZ. Окружение панели (DSH_* и прочее) не наследуется,
 // иначе секреты сервиса попали бы в каждый скрипт.
 func (e ShellExecutor) environ() []string {
 	values := []string{

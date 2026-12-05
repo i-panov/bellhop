@@ -33,7 +33,7 @@ const (
 	// replayLineLimit — сколько строк лога отдаётся при повторной подписке.
 	replayLineLimit = 200
 	// replayMaxBytes — окно чтения хвоста лога с конца файла: лог и так
-	// ограничен BELLHOP_RUN_LOG_MAX (10 МиБ по умолчанию), больше не нужно.
+	// ограничен run.log_max_bytes (10 МиБ по умолчанию), больше не нужно.
 	replayMaxBytes int64 = 10 << 20
 	// maxLogTail — предел строк, которые можно запросить параметром tail.
 	maxLogTail = 5000
