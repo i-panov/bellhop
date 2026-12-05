@@ -30,6 +30,7 @@ case "${NO_SYSTEMD:-0}" in
 esac
 UNINSTALL=0
 PURGE=0
+NO_RESTART=0
 BIN_SRC="./bin/bellhop"
 
 say() { printf '  %s\n' "$*"; }
@@ -55,6 +56,7 @@ usage() {
   --purge         только вместе с --uninstall: удалить ещё и /etc/bellhop,
                   /var/lib/bellhop (необратимо, вместе с базой и логами)
   --no-systemd    не вызывать systemctl; unit всё равно ставится на место
+  --no-restart    не перезапускать активный сервис (перезапуск отложен)
   -h, --help      эта справка
 
 Переменные окружения:
@@ -76,6 +78,7 @@ while (( $# > 0 )); do
 	--uninstall) UNINSTALL=1 ;;
 	--purge) PURGE=1 ;;
 	--no-systemd) NO_SYSTEMD=1 ;;
+	--no-restart) NO_RESTART=1 ;;
 	-h | --help)
 		usage
 		exit 0
@@ -169,8 +172,12 @@ install_tree() {
 		printf '==> systemd\n'
 		systemctl daemon-reload || warn "systemctl daemon-reload не удался"
 		if systemctl is-active --quiet bellhop 2>/dev/null; then
-			systemctl restart bellhop || warn "не удалось перезапустить bellhop"
-			say "сервис перезапущен на новом бинарнике"
+			if (( NO_RESTART == 1 )); then
+				say "сервис активен — перезапуск отложен (--no-restart)"
+			else
+				systemctl restart bellhop || warn "не удалось перезапустить bellhop"
+				say "сервис перезапущен на новом бинарнике"
+			fi
 		else
 			say "сервис не запущен — старт вручную (шаги ниже)"
 		fi

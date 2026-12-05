@@ -108,6 +108,10 @@ sudo install -Dm755 bin/bellhop /usr/local/bin/bellhop
 sudo systemctl restart bellhop
 ```
 
+`--no-restart` заменяет бинарник и unit, но не перезапускает активный сервис —
+это нужно для self-deploy из самой панели, где рестарт планируется отдельно
+после успешного завершения скрипта.
+
 `/etc/bellhop/bellhop.env` и `/var/lib/bellhop` при обновлении не трогаются.
 
 ## Удаление
