@@ -57,6 +57,21 @@ export type Script = {
 	enabled: boolean;
 };
 
+// ScriptFile — исполняемый файл, который сервер разрешает выбрать.
+export type ScriptFile = {
+	name: string;
+	path: string;
+	target?: string;
+	size: number;
+	modifiedAt: string;
+};
+
+// ScriptFileList — содержимое папки скриптов.
+export type ScriptFileList = {
+	dir: string;
+	files: ScriptFile[];
+};
+
 export type Run = {
 	id: number;
 	scriptId: number;

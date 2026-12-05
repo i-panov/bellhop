@@ -106,7 +106,8 @@ func TestLiveEventsRequireSession(t *testing.T) {
 func TestEventsStreamDeliversToTwoSubscribers(t *testing.T) {
 	t.Parallel()
 
-	srv, _, _ := newScriptServer(t, &fakeExecutor{})
+	srv, _, _, scriptsDir := newScriptServerWithDir(t, &fakeExecutor{}, scripts.Config{})
+	file := writeScriptFile(t, scriptsDir, "sync.sh")
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
@@ -141,7 +142,7 @@ func TestEventsStreamDeliversToTwoSubscribers(t *testing.T) {
 	}
 
 	created := doScriptRequest(t, srv.Handler(), http.MethodPost, "/api/scripts",
-		`{"name":"Синхронизация","kind":"inline","inline":"true","enabled":true}`)
+		fmt.Sprintf(`{"name":"Синхронизация","kind":"path","path":%q,"enabled":true}`, file))
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201: %s", created.Code, created.Body)
 	}
@@ -261,11 +262,12 @@ func TestRunPanicPublishesFinishedEvent(t *testing.T) {
 func TestScriptChangedEvents(t *testing.T) {
 	t.Parallel()
 
-	srv, _, _ := newScriptServer(t, &fakeExecutor{})
+	srv, _, _, scriptsDir := newScriptServerWithDir(t, &fakeExecutor{}, scripts.Config{})
+	file := writeScriptFile(t, scriptsDir, "backup-event.sh")
 	events := subscribeLive(t, srv)
 
 	created := doScriptRequest(t, srv.Handler(), http.MethodPost, "/api/scripts",
-		`{"name":"Бэкап","kind":"inline","inline":"true","enabled":true}`)
+		fmt.Sprintf(`{"name":"Бэкап","kind":"path","path":%q,"enabled":true}`, file))
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201: %s", created.Code, created.Body)
 	}
@@ -412,7 +414,7 @@ func TestEventsCarryNoSecrets(t *testing.T) {
 		Auth:     mgr,
 		Passkeys: mgr,
 		Store:    st,
-		Registry: scripts.NewRegistry([]string{t.TempDir()}),
+		Registry: scripts.NewRegistry(t.TempDir()),
 		Runner: scripts.NewRunner(
 			&fakeExecutor{output: []string{secretOutput}},
 			scripts.Config{LogDir: t.TempDir()},

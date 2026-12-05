@@ -25,10 +25,11 @@ QR-пейрингу, подтверждение личности — passkey, и
   дисков через `smartctl` раз в 5 минут и флаги троттлинга/питания на
   Raspberry Pi. История рядов — ступени 60 с (7 дней) и 10 мин (30 дней).
   Всё, чего нет на хосте, честно скрывается, а не показывает нули.
-- **Скрипты.** Запись — файл на хосте (внутри `BELLHOP_SCRIPT_ROOTS`) или
-  inline-команда; имя, описание, аргументы массивом, окружение и `env_file`,
-  рабочий каталог, таймаут, `require_confirm`, `dangerous`, `notify`, группа,
-  `enabled`. Запуск одной кнопкой: живой вывод по SSE, отмена (убивается вся
+- **Скрипты.** Запись — исполняемый файл в папке `BELLHOP_SCRIPTS_DIR`
+  (только верхний уровень; симлинки на файлы разрешены); имя, описание,
+  аргументы массивом, окружение и `env_file`, рабочий каталог, таймаут,
+  `require_confirm`, `dangerous`, `notify`, группа, `enabled`. Inline-команды
+  отключены. Запуск одной кнопкой: живой вывод по SSE, отмена (убивается вся
   группа процессов), код выхода и длительность, история последних запусков
   (50 на скрипт, 200 всего) с хвостом лога. Лог запуска — файл в `runs/`, до
   10 MiB на запуск. Дочерний процесс не наследует окружение панели
@@ -84,7 +85,7 @@ sudo nano /etc/bellhop/bellhop.env
 
 ```ini
 BELLHOP_PUBLIC_URL=https://bellhop.example.com
-BELLHOP_SCRIPT_ROOTS=/home/ilya/scripts
+BELLHOP_SCRIPTS_DIR=/home/ilya/scripts
 ```
 
 Дальше:
@@ -187,7 +188,7 @@ sudo systemctl reload caddy
 | `BELLHOP_LISTEN` | `127.0.0.1:8080` | Адрес, который слушает панель. Только loopback: наружу выставляет Caddy. |
 | `BELLHOP_PUBLIC_URL` | — (обязателен) | Публичный адрес. Схема `https`; `http` допустим только на loopback (`localhost`, `127.0.0.1`, `::1`) — локальный режим демонстрации. От адреса строятся ссылка пейринга и WebAuthn (RP ID = хост, origin = адрес). |
 | `BELLHOP_DATA_DIR` | `/var/lib/bellhop` | Каталог данных: `bellhop.db` (SQLite) и `runs/` с логами запусков. Абсолютный путь. |
-| `BELLHOP_SCRIPT_ROOTS` | — (обязателен) | Корни, внутри которых разрешены файлы скриптов; несколько — через `:` как в `PATH`. Абсолютные пути. |
+| `BELLHOP_SCRIPTS_DIR` | — (обязателен) | Папка с исполняемыми скриптами. Учитываются только непустые файлы верхнего уровня; подпапки игнорируются, симлинк на исполняемый файл разрешён. Абсолютный путь. |
 | `BELLHOP_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker-демон (`unix://` или `tcp://`). Недоступен — раздел Docker деградирует, панель работает. |
 | `BELLHOP_PAIR_TTL` | `10m` | Срок жизни одноразового токена пейринга. |
 | `BELLHOP_SESSION_TTL` | `720h` (30 дней) | Срок жизни сессии устройства; минимум `1h`. |
@@ -207,8 +208,8 @@ sudo systemctl reload caddy
 
 Срок хранения каждой ступени обязан покрывать самый длинный диапазон, который
 из неё читается: иначе `config.Load` откажется стартовать с внятной ошибкой.
-`BELLHOP_DATA_DIR`, `BELLHOP_RUN_HOME` и каждый элемент `BELLHOP_SCRIPT_ROOTS`
-должны быть абсолютными.
+`BELLHOP_DATA_DIR`, `BELLHOP_RUN_HOME` и `BELLHOP_SCRIPTS_DIR` должны быть
+абсолютными.
 
 ## Модель безопасности
 
@@ -303,7 +304,7 @@ npm run size       # size-limit
 ```bash
 export BELLHOP_PUBLIC_URL=http://127.0.0.1:8080 \
        BELLHOP_DATA_DIR="$PWD/.cache/dev-data" \
-       BELLHOP_SCRIPT_ROOTS="$PWD/.cache/dev-scripts"
+       BELLHOP_SCRIPTS_DIR="$PWD/.cache/dev-scripts"
 make run           # go run: временный бинарник, bin/.env не читается
 ```
 

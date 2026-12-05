@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { ActiveRun, Run, Script } from "./types";
+import type { ActiveRun, Run, Script, ScriptFileList } from "./types";
 
 /**
  * ScriptInput — записываемая часть Script. Сервер сам выдаёт id и createdAt,
@@ -27,6 +27,7 @@ export type ScriptInput = Pick<
 // экраны не знают ни URL, ни формы ответа.
 export const scriptsApi = {
 	list: () => api.get<Script[]>("/api/scripts"),
+	files: () => api.get<ScriptFileList>("/api/scripts/files"),
 	create: (script: ScriptInput) => api.post<Script>("/api/scripts", script),
 	update: (id: number, script: Partial<ScriptInput>) =>
 		api.patch<Script>(`/api/scripts/${id}`, script),

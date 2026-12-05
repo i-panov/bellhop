@@ -108,7 +108,7 @@ func newPushServer(t *testing.T, pusher Pusher) (*Server, *store.Store) {
 		Rollups:  &fakeHistory{},
 		Auth:     stubAuth{},
 		Store:    st,
-		Registry: scripts.NewRegistry([]string{t.TempDir()}),
+		Registry: scripts.NewRegistry(t.TempDir()),
 		Runner:   scripts.NewRunner(&fakeExecutor{}, scripts.Config{LogDir: t.TempDir()}),
 		Push:     pusher,
 	})

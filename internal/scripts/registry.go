@@ -2,6 +2,7 @@ package scripts
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -29,30 +30,22 @@ func (e *ValidationError) Unwrap() error { return errs.ErrInvalid }
 
 // Registry проверяет и нормализует записи скриптов.
 type Registry struct {
-	roots []string
+	dir string
 }
 
-// NewRegistry создаёт реестр с разрешёнными корнями.
-// Корни очищаются filepath.Clean, пустые и относительные отбрасываются:
-// проверка пути опирается только на абсолютные каталоги, поэтому хвостовые
-// слэши и элементы «.» в корнях не ломают проверку вложенности.
-func NewRegistry(roots []string) *Registry {
-	cleaned := make([]string, 0, len(roots))
-	for _, root := range roots {
-		root = strings.TrimSpace(root)
-		if root == "" {
-			continue
-		}
-
-		root = filepath.Clean(root)
-		if !filepath.IsAbs(root) {
-			continue
-		}
-
-		cleaned = append(cleaned, root)
+// NewRegistry создаёт реестр с единственной папкой скриптов.
+func NewRegistry(dir string) *Registry {
+	dir = strings.TrimSpace(dir)
+	if dir != "" {
+		dir = filepath.Clean(dir)
 	}
 
-	return &Registry{roots: cleaned}
+	return &Registry{dir: dir}
+}
+
+// Dir возвращает настроенную папку скриптов.
+func (r *Registry) Dir() string {
+	return r.dir
 }
 
 // Validate проверяет запись и возвращает нормализованную копию.
@@ -73,9 +66,7 @@ func (r *Registry) Validate(in Script) (Script, error) { //nolint:gocritic // Sc
 
 		out.Path = path
 	case KindInline:
-		if strings.TrimSpace(in.Inline) == "" {
-			return Script{}, &ValidationError{Message: "Укажите команду"}
-		}
+		return Script{}, &ValidationError{Message: "Inline-скрипты отключены: выберите файл из папки скриптов"}
 	default:
 		return Script{}, &ValidationError{Message: fmt.Sprintf("Неизвестный тип скрипта %q", in.Kind)}
 	}
@@ -104,7 +95,9 @@ func (r *Registry) Validate(in Script) (Script, error) { //nolint:gocritic // Sc
 	return out, nil
 }
 
-// normalizePath проверяет, что путь абсолютен и лежит внутри одного из корней.
+// normalizePath проверяет, что путь абсолютен, лежит прямо в папке скриптов,
+// существует, не пуст и исполняем. Симлинк разрешён, если его цель — обычный
+// исполняемый файл; цель может быть вне папки.
 func (r *Registry) normalizePath(raw string) (string, error) {
 	if strings.ContainsRune(raw, 0) {
 		return "", &ValidationError{Message: "Путь не должен содержать нулевой байт"}
@@ -114,32 +107,32 @@ func (r *Registry) normalizePath(raw string) (string, error) {
 		return "", &ValidationError{Message: fmt.Sprintf("Путь %q должен быть абсолютным", raw)}
 	}
 
-	if len(r.roots) == 0 {
-		return "", &ValidationError{Message: fmt.Sprintf(
-			"Путь %q: не настроены корни скриптов (BELLHOP_SCRIPT_ROOTS)", raw)}
+	if r.dir == "" {
+		return "", &ValidationError{Message: "Не настроена папка скриптов (BELLHOP_SCRIPTS_DIR)"}
 	}
 
 	path := filepath.Clean(raw)
-
-	for _, root := range r.roots {
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			continue
-		}
-
-		if rel == "." {
-			return "", &ValidationError{Message: fmt.Sprintf(
-				"Путь %q должен быть внутри корня, а не совпадать с ним", raw)}
-		}
-
-		if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			continue
-		}
-
-		return path, nil
+	if filepath.Dir(path) != r.dir {
+		return "", &ValidationError{Message: fmt.Sprintf(
+			"Файл должен лежать прямо в папке %s, без вложенных каталогов", r.dir)}
 	}
 
-	return "", &ValidationError{Message: fmt.Sprintf("Путь %q вне разрешённых корней скриптов", raw)}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", &ValidationError{Message: fmt.Sprintf("Файл %q недоступен: %v", path, err)}
+	}
+	if !info.Mode().IsRegular() {
+		return "", &ValidationError{Message: fmt.Sprintf("Путь %q не является обычным файлом", path)}
+	}
+	if info.Size() == 0 {
+		return "", &ValidationError{Message: fmt.Sprintf("Файл %q пуст", path)}
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		return "", &ValidationError{Message: fmt.Sprintf(
+			"Файл %q не исполняемый: нужен chmod +x", path)}
+	}
+
+	return path, nil
 }
 
 // normalizeTimeout подставляет значение по умолчанию и ограничивает верхнюю границу.

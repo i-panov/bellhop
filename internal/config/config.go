@@ -17,18 +17,18 @@ import (
 
 // Config — полный набор настроек сервиса.
 type Config struct {
-	Listen      string
-	PublicURL   string
-	DataDir     string
-	ScriptRoots []string
-	DockerHost  string
-	PairTTL     time.Duration
-	SessionTTL  time.Duration
-	StepUpTTL   time.Duration
-	RunLogMax   int64
-	RunPath     string
-	RunHome     string
-	TrustProxy  bool
+	Listen     string
+	PublicURL  string
+	DataDir    string
+	ScriptsDir string
+	DockerHost string
+	PairTTL    time.Duration
+	SessionTTL time.Duration
+	StepUpTTL  time.Duration
+	RunLogMax  int64
+	RunPath    string
+	RunHome    string
+	TrustProxy bool
 	// LocalMode включает локальный режим: публичный адрес задан по http на
 	// loopback-хосте. Cookie сессии тогда идут без Secure, чтобы демонстрация
 	// панели на этой же машине работала по plain HTTP. Валидация выставляет
@@ -78,13 +78,11 @@ func Load() (Config, error) {
 		DockerHost: env("BELLHOP_DOCKER_HOST", defaultDockerHost),
 		RunPath:    env("BELLHOP_RUN_PATH", defaultRunPath),
 		RunHome:    env("BELLHOP_RUN_HOME", defaultRunHome),
+		ScriptsDir: env("BELLHOP_SCRIPTS_DIR", ""),
 	}
 
 	var err error
 	if cfg.TrustProxy, err = envBool("BELLHOP_TRUST_PROXY", true); err != nil {
-		return Config{}, err
-	}
-	if cfg.ScriptRoots, err = splitList(env("BELLHOP_SCRIPT_ROOTS", "")); err != nil {
 		return Config{}, err
 	}
 	if cfg.PairTTL, err = envDuration("BELLHOP_PAIR_TTL", 10*time.Minute); err != nil {
@@ -195,19 +193,20 @@ func (cfg *Config) validate() error {
 	if err := cfg.validatePingTargets(); err != nil {
 		return err
 	}
-	if len(cfg.ScriptRoots) == 0 {
-		return fmt.Errorf("%w: BELLHOP_SCRIPT_ROOTS is required", errs.ErrInvalid)
+	if cfg.ScriptsDir == "" {
+		return fmt.Errorf("%w: BELLHOP_SCRIPTS_DIR is required", errs.ErrInvalid)
+	}
+	if err := requireAbs("BELLHOP_SCRIPTS_DIR", cfg.ScriptsDir); err != nil {
+		return err
+	}
+	if err := requireDir("BELLHOP_SCRIPTS_DIR", cfg.ScriptsDir); err != nil {
+		return err
 	}
 	if err := requireAbs("BELLHOP_DATA_DIR", cfg.DataDir); err != nil {
 		return err
 	}
 	if err := requireAbs("BELLHOP_RUN_HOME", cfg.RunHome); err != nil {
 		return err
-	}
-	for _, root := range cfg.ScriptRoots {
-		if err := requireAbs("BELLHOP_SCRIPT_ROOTS", root); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -237,23 +236,6 @@ func env(key, fallback string) string {
 		return value
 	}
 	return fallback
-}
-
-func splitList(raw string) ([]string, error) {
-	parts := strings.Split(raw, ":")
-	roots := make([]string, 0, len(parts))
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		cleaned := filepath.Clean(part)
-		if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-			return nil, fmt.Errorf("%w: BELLHOP_SCRIPT_ROOTS entry %q must not escape the filesystem root", errs.ErrInvalid, part)
-		}
-		roots = append(roots, cleaned)
-	}
-	return roots, nil
 }
 
 // metricRetention возвращает env-ключ и настроенный срок хранения разрешения.
@@ -363,6 +345,19 @@ func requireAbs(key, value string) error {
 	if !filepath.IsAbs(value) {
 		return fmt.Errorf("%w: %s %q must be absolute", errs.ErrInvalid, key, value)
 	}
+	return nil
+}
+
+// requireDir проверяет, что путь существует и является каталогом.
+func requireDir(key, value string) error {
+	info, err := os.Stat(value)
+	if err != nil {
+		return fmt.Errorf("%w: %s %q: %w", errs.ErrInvalid, key, value, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%w: %s %q is not a directory", errs.ErrInvalid, key, value)
+	}
+
 	return nil
 }
 

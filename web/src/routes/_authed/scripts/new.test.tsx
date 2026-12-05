@@ -41,6 +41,19 @@ function apiFetch(
 		if (url === "/api/scripts" && init?.method === "POST") {
 			return onCreate(requestBody(init));
 		}
+		if (url === "/api/scripts/files") {
+			return jsonResponse({
+				dir: "/srv",
+				files: [
+					{
+						name: "backup.sh",
+						path: "/srv/backup.sh",
+						size: 12,
+						modifiedAt: "2026-12-05T12:00:00Z",
+					},
+				],
+			});
+		}
 		if (url === "/api/scripts") {
 			return jsonResponse(scripts);
 		}
@@ -62,7 +75,7 @@ afterEach(() => {
 });
 
 describe("new script form", () => {
-	it("validates the name, the absolute path and the inline command", async () => {
+	it("validates the name and requires a file from the folder", async () => {
 		let posts = 0;
 		stubFetch(
 			apiFetch(() => {
@@ -78,17 +91,8 @@ describe("new script form", () => {
 		fireEvent.change(screen.getByLabelText("Имя"), {
 			target: { value: "Бэкап" },
 		});
-		fireEvent.change(screen.getByLabelText("Путь"), {
-			target: { value: "relative/backup.sh" },
-		});
 		fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-		expect(
-			await screen.findByText("Путь должен быть абсолютным"),
-		).toBeInTheDocument();
-
-		fireEvent.click(screen.getByLabelText("Команда"));
-		fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-		expect(await screen.findByText("Укажите команду")).toBeInTheDocument();
+		expect(await screen.findByRole("alert")).toHaveTextContent("Выберите файл");
 
 		expect(posts).toBe(0);
 	});
@@ -106,7 +110,8 @@ describe("new script form", () => {
 		fireEvent.change(screen.getByLabelText("Имя"), {
 			target: { value: "  Бэкап  " },
 		});
-		fireEvent.change(screen.getByLabelText("Путь"), {
+		await screen.findByRole("option", { name: "backup.sh" });
+		fireEvent.change(screen.getByLabelText("Файл"), {
 			target: { value: "/srv/backup.sh" },
 		});
 		fireEvent.change(screen.getByLabelText("Аргументы (через запятую)"), {
@@ -149,7 +154,8 @@ describe("new script form", () => {
 		fireEvent.change(screen.getByLabelText("Имя"), {
 			target: { value: "Бэкап" },
 		});
-		fireEvent.change(screen.getByLabelText("Путь"), {
+		await screen.findByRole("option", { name: "backup.sh" });
+		fireEvent.change(screen.getByLabelText("Файл"), {
 			target: { value: "/srv/backup.sh" },
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));

@@ -31,16 +31,16 @@ func testConfig(t *testing.T) config.Config {
 	dir := t.TempDir()
 
 	return config.Config{
-		Listen:      "127.0.0.1:0",
-		PublicURL:   "https://bellhop.test",
-		DataDir:     filepath.Join(dir, "data"),
-		ScriptRoots: []string{filepath.Join(dir, "scripts")},
-		RunLogMax:   1 << 20,
-		RunPath:     "/usr/bin:/bin",
-		RunHome:     dir,
-		PairTTL:     time.Minute,
-		SessionTTL:  time.Hour,
-		StepUpTTL:   time.Minute,
+		Listen:     "127.0.0.1:0",
+		PublicURL:  "https://bellhop.test",
+		DataDir:    filepath.Join(dir, "data"),
+		ScriptsDir: filepath.Join(dir, "scripts"),
+		RunLogMax:  1 << 20,
+		RunPath:    "/usr/bin:/bin",
+		RunHome:    dir,
+		PairTTL:    time.Minute,
+		SessionTTL: time.Hour,
+		StepUpTTL:  time.Minute,
 	}
 }
 
@@ -430,17 +430,21 @@ func TestStopWaitsForRunsAndClosesStore(t *testing.T) {
 	}
 	cookie := pairDevice(t, ts.URL, token)
 
-	status, raw := apiCall(t, ts.URL, cookie, http.MethodPost, "/api/scripts",
-		`{"name":"Drain","kind":"inline","inline":"sleep 5","enabled":true}`)
-	if status != http.StatusCreated {
-		t.Fatalf("create script status = %d: %s", status, raw)
+	if err := os.MkdirAll(cfg.ScriptsDir, 0o755); err != nil {
+		t.Fatalf("create scripts dir: %v", err)
 	}
-	var script scripts.Script
-	if err := json.Unmarshal(raw, &script); err != nil {
-		t.Fatalf("decode script: %v", err)
+	scriptPath := filepath.Join(cfg.ScriptsDir, "drain.sh")
+	if err := os.WriteFile(scriptPath, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	script, err := application.st.CreateScript(t.Context(), &scripts.Script{
+		Name: "Drain", Kind: scripts.KindPath, Path: scriptPath, Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("create script: %v", err)
 	}
 
-	status, raw = apiCall(t, ts.URL, cookie, http.MethodPost,
+	status, raw := apiCall(t, ts.URL, cookie, http.MethodPost,
 		"/api/scripts/"+strconv.FormatInt(script.ID, 10)+"/run", "")
 	if status != http.StatusAccepted {
 		t.Fatalf("run status = %d: %s", status, raw)

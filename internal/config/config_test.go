@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ import (
 // isolateEnv сбрасывает BELLHOP_* переменные, унаследованные от окружения,
 // чтобы тесты не зависели от настроек машины. Изоляция опирается на правило
 // «пустое значение означает unset». Вызывать до t.Setenv.
-func isolateEnv(t *testing.T) {
+func isolateEnv(t *testing.T) string {
 	t.Helper()
 
 	for _, entry := range os.Environ() {
@@ -26,9 +27,12 @@ func isolateEnv(t *testing.T) {
 			t.Setenv(key, "")
 		}
 	}
-	// Корни скриптов обязательны: тестам, которым они не важны, даём рабочий
-	// дефолт. Тесты про сами корни переопределяют переменную после хелпера.
-	t.Setenv("BELLHOP_SCRIPT_ROOTS", "/srv/scripts")
+	// Папка скриптов обязательна: тестам, которым она не важна, даём рабочий
+	// каталог. Тесты про саму папку переопределяют переменную после хелпера.
+	scriptsDir := t.TempDir()
+	t.Setenv("BELLHOP_SCRIPTS_DIR", scriptsDir)
+
+	return scriptsDir
 }
 
 func setPublicURL(t *testing.T) {
@@ -38,7 +42,7 @@ func setPublicURL(t *testing.T) {
 }
 
 func TestLoadDefaults(t *testing.T) {
-	isolateEnv(t)
+	scriptsDir := isolateEnv(t)
 	setPublicURL(t)
 
 	cfg, err := config.Load()
@@ -54,8 +58,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DataDir != "/var/lib/bellhop" {
 		t.Errorf("DataDir = %q, want /var/lib/bellhop", cfg.DataDir)
 	}
-	if len(cfg.ScriptRoots) != 1 || cfg.ScriptRoots[0] != "/srv/scripts" {
-		t.Errorf("ScriptRoots = %v, want the configured root", cfg.ScriptRoots)
+	if cfg.ScriptsDir != scriptsDir {
+		t.Errorf("ScriptsDir = %q, want %q", cfg.ScriptsDir, scriptsDir)
 	}
 	if cfg.DockerHost != "unix:///var/run/docker.sock" {
 		t.Errorf("DockerHost = %q, want unix:///var/run/docker.sock", cfg.DockerHost)
@@ -101,21 +105,53 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadRequiresScriptRoots(t *testing.T) {
+func TestLoadRequiresScriptsDir(t *testing.T) {
 	// Не параллельный: isolateEnv меняет переменные окружения процесса.
 	isolateEnv(t)
 	setPublicURL(t)
-	t.Setenv("BELLHOP_SCRIPT_ROOTS", "")
+	t.Setenv("BELLHOP_SCRIPTS_DIR", "")
 
 	_, err := config.Load()
 	if err == nil {
-		t.Fatal("Load() error = nil, want a validation error for missing roots")
+		t.Fatal("Load() error = nil, want a validation error for missing scripts dir")
 	}
 	if !errors.Is(err, errs.ErrInvalid) {
 		t.Errorf("Load() error = %v, want errors.Is(_, ErrInvalid)", err)
 	}
-	if !strings.Contains(err.Error(), "BELLHOP_SCRIPT_ROOTS is required") {
-		t.Errorf("Load() error = %v, want it to mention BELLHOP_SCRIPT_ROOTS", err)
+	if !strings.Contains(err.Error(), "BELLHOP_SCRIPTS_DIR is required") {
+		t.Errorf("Load() error = %v, want it to mention BELLHOP_SCRIPTS_DIR", err)
+	}
+}
+
+func TestLoadRejectsMissingScriptsDir(t *testing.T) {
+	isolateEnv(t)
+	setPublicURL(t)
+	t.Setenv("BELLHOP_SCRIPTS_DIR", filepath.Join(t.TempDir(), "missing"))
+
+	_, err := config.Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want a validation error for a missing scripts dir")
+	}
+	if !errors.Is(err, errs.ErrInvalid) || !strings.Contains(err.Error(), "BELLHOP_SCRIPTS_DIR") {
+		t.Errorf("Load() error = %v, want ErrInvalid mentioning BELLHOP_SCRIPTS_DIR", err)
+	}
+}
+
+func TestLoadRejectsScriptsDirFile(t *testing.T) {
+	isolateEnv(t)
+	setPublicURL(t)
+	path := filepath.Join(t.TempDir(), "scripts")
+	if err := os.WriteFile(path, []byte("not a dir"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	t.Setenv("BELLHOP_SCRIPTS_DIR", path)
+
+	_, err := config.Load()
+	if err == nil {
+		t.Fatal("Load() error = nil, want a validation error for a file instead of dir")
+	}
+	if !strings.Contains(err.Error(), "is not a directory") {
+		t.Errorf("Load() error = %v, want it to say the path is not a directory", err)
 	}
 }
 
@@ -438,9 +474,9 @@ func TestLoadRejectsNonAbsolutePaths(t *testing.T) {
 		{name: "data dir", key: "BELLHOP_DATA_DIR", value: "data", wantText: "data"},
 		{name: "run home", key: "BELLHOP_RUN_HOME", value: "home", wantText: "home"},
 		{
-			name:     "script root",
-			key:      "BELLHOP_SCRIPT_ROOTS",
-			value:    "/opt/scripts:relative/dir",
+			name:     "scripts dir",
+			key:      "BELLHOP_SCRIPTS_DIR",
+			value:    "relative/dir",
 			wantText: "relative/dir",
 		},
 	}
@@ -468,41 +504,13 @@ func TestLoadRejectsNonAbsolutePaths(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsEscapingScriptRoots(t *testing.T) {
-	tests := []struct {
-		name  string
-		value string
-	}{
-		{name: "parent dir", value: "/opt/scripts:.."},
-		{name: "parent path", value: "/opt/scripts:../etc"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			isolateEnv(t)
-			setPublicURL(t)
-			t.Setenv("BELLHOP_SCRIPT_ROOTS", tt.value)
-
-			_, err := config.Load()
-			if err == nil {
-				t.Fatal("Load() error = nil, want validation error")
-			}
-			if !errors.Is(err, errs.ErrInvalid) {
-				t.Errorf("Load() error = %v, want errors.Is(_, ErrInvalid)", err)
-			}
-			if !strings.Contains(err.Error(), "BELLHOP_SCRIPT_ROOTS") {
-				t.Errorf("Load() error = %q, want it to mention BELLHOP_SCRIPT_ROOTS", err)
-			}
-		})
-	}
-}
-
 func TestLoadCustomValues(t *testing.T) {
 	isolateEnv(t)
 	setPublicURL(t)
+	scriptsDir := t.TempDir()
 	t.Setenv("BELLHOP_LISTEN", "0.0.0.0:9000")
 	t.Setenv("BELLHOP_DATA_DIR", "/srv/bellhop")
-	t.Setenv("BELLHOP_SCRIPT_ROOTS", " /opt/./scripts : /srv/../srv/scripts : ")
+	t.Setenv("BELLHOP_SCRIPTS_DIR", scriptsDir)
 	t.Setenv("BELLHOP_DOCKER_HOST", "tcp://127.0.0.1:2375")
 	t.Setenv("BELLHOP_PAIR_TTL", "90s")
 	t.Setenv("BELLHOP_SESSION_TTL", "48h")
@@ -523,8 +531,8 @@ func TestLoadCustomValues(t *testing.T) {
 	if cfg.DataDir != "/srv/bellhop" {
 		t.Errorf("DataDir = %q", cfg.DataDir)
 	}
-	if want := []string{"/opt/scripts", "/srv/scripts"}; !slices.Equal(cfg.ScriptRoots, want) {
-		t.Errorf("ScriptRoots = %v, want %v", cfg.ScriptRoots, want)
+	if cfg.ScriptsDir != scriptsDir {
+		t.Errorf("ScriptsDir = %q, want %q", cfg.ScriptsDir, scriptsDir)
 	}
 	if cfg.DockerHost != "tcp://127.0.0.1:2375" {
 		t.Errorf("DockerHost = %q", cfg.DockerHost)

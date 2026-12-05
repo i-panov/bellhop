@@ -1,7 +1,8 @@
-import { type FormEvent, useCallback, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 
 import { humanizeError } from "../api/client";
-import type { ScriptInput } from "../api/scripts";
+import { type ScriptInput, scriptsApi } from "../api/scripts";
+import type { ScriptFile } from "../api/types";
 import { useOnline } from "../hooks/useOnline";
 import { mapPasskeyProblem } from "../lib/confirmDangerous";
 import { formatArgs, parseArgs } from "../lib/format";
@@ -35,17 +36,19 @@ type FieldsProps = {
 type CommandFieldsProps = FieldsProps & {
 	argsText: string;
 	onArgsTextChange: (value: string) => void;
+	files: ScriptFile[];
+	filesDir: string;
+	filesBusy: boolean;
+	filesError: string | null;
+	onRefreshFiles: () => void;
 };
 
 function validateScript(input: ScriptInput): string | null {
 	if (input.name === "") {
 		return "Укажите имя";
 	}
-	if (input.kind === "path" && !input.path.startsWith("/")) {
-		return "Путь должен быть абсолютным";
-	}
-	if (input.kind === "inline" && input.inline.trim() === "") {
-		return "Укажите команду";
+	if (input.path === "") {
+		return "Выберите файл";
 	}
 	if (!Number.isInteger(input.timeoutSec) || input.timeoutSec <= 0) {
 		return "Таймаут должен быть положительным числом секунд";
@@ -59,9 +62,9 @@ function toInput(values: ScriptInput, argsText: string): ScriptInput {
 	return {
 		name: values.name.trim(),
 		description: values.description,
-		kind: values.kind,
+		kind: "path",
 		path: values.path,
-		inline: values.inline,
+		inline: "",
 		args: parseArgs(argsText),
 		workdir: values.workdir,
 		envFile: values.envFile,
@@ -96,31 +99,6 @@ function BasicsFields({ values, onChange }: FieldsProps) {
 					className={inputClass}
 				/>
 			</label>
-			<fieldset>
-				<legend className="text-sm text-slate-300">Тип</legend>
-				<div className="flex gap-4 pt-1 text-sm">
-					<label className="flex items-center gap-2">
-						<input
-							type="radio"
-							name="script-kind"
-							checked={values.kind === "path"}
-							onChange={() => onChange({ kind: "path" })}
-							className="accent-emerald-500"
-						/>
-						Файл
-					</label>
-					<label className="flex items-center gap-2">
-						<input
-							type="radio"
-							name="script-kind"
-							checked={values.kind === "inline"}
-							onChange={() => onChange({ kind: "inline" })}
-							className="accent-emerald-500"
-						/>
-						Команда
-					</label>
-				</div>
-			</fieldset>
 		</>
 	);
 }
@@ -130,32 +108,59 @@ function CommandFields({
 	argsText,
 	onArgsTextChange,
 	onChange,
+	files,
+	filesDir,
+	filesBusy,
+	filesError,
+	onRefreshFiles,
 }: CommandFieldsProps) {
+	const knownPath = files.some((file) => file.path === values.path);
 	return (
 		<>
-			{values.kind === "path" ? (
-				<label className={labelClass} htmlFor="script-path">
-					Путь
-					<input
+			<label className={labelClass} htmlFor="script-path">
+				Файл
+				<div className="mt-1 flex gap-2">
+					<select
 						id="script-path"
 						value={values.path}
 						onChange={(event) => onChange({ path: event.target.value })}
-						placeholder="/home/ilya/scripts/backup.sh"
-						className={inputClass}
-					/>
-				</label>
-			) : (
-				<label className={labelClass} htmlFor="script-inline">
-					Команда
-					<input
-						id="script-inline"
-						value={values.inline}
-						onChange={(event) => onChange({ inline: event.target.value })}
-						placeholder="systemctl restart bellhop"
-						className={inputClass}
-					/>
-				</label>
+						className={`${inputClass} mt-0`}
+					>
+						<option value="">Выберите файл</option>
+						{values.path !== "" && !knownPath ? (
+							<option value={values.path}>{values.path} (нет в папке)</option>
+						) : null}
+						{files.map((file) => (
+							<option key={file.path} value={file.path}>
+								{file.target === undefined
+									? file.name
+									: `${file.name} → ${file.target}`}
+							</option>
+						))}
+					</select>
+					<button
+						type="button"
+						onClick={onRefreshFiles}
+						disabled={filesBusy}
+						className="shrink-0 rounded-lg border border-slate-700 px-3 py-2 text-sm disabled:opacity-40"
+					>
+						{filesBusy ? "Обновляю…" : "Обновить"}
+					</button>
+				</div>
+			</label>
+			<p className="text-xs text-slate-500">
+				{filesDir === "" ? "Загружаю список файлов…" : `Папка: ${filesDir}`}
+			</p>
+			{filesError === null ? null : (
+				<p role="alert" className="text-xs text-rose-400">
+					{filesError}
+				</p>
 			)}
+			{files.length === 0 && !filesBusy && filesError === null ? (
+				<p className="text-xs text-slate-500">
+					В папке нет исполняемых непустых файлов.
+				</p>
+			) : null}
 			<label className={labelClass} htmlFor="script-args">
 				Аргументы (через запятую)
 				<input
@@ -289,7 +294,36 @@ export function ScriptForm({
 	const [error, setError] = useState<string | null>(null);
 	const [saved, setSaved] = useState(false);
 	const [busy, setBusy] = useState(false);
+	const [files, setFiles] = useState<ScriptFile[]>([]);
+	const [filesDir, setFilesDir] = useState("");
+	const [filesBusy, setFilesBusy] = useState(false);
+	const [filesError, setFilesError] = useState<string | null>(null);
 	const online = useOnline();
+
+	const loadFiles = useCallback(async () => {
+		setFilesBusy(true);
+		setFilesError(null);
+		try {
+			const list = await scriptsApi.files();
+			setFiles(list.files);
+			setFilesDir(list.dir);
+		} catch (cause) {
+			setFilesError(humanizeError(cause));
+		} finally {
+			setFilesBusy(false);
+		}
+	}, []);
+
+	// Список файлов читается с сервера; таймер выводит setState из тела
+	// эффекта, как и в остальных экранах.
+	useEffect(() => {
+		const timer = setTimeout(() => {
+			void loadFiles();
+		}, 0);
+		return () => {
+			clearTimeout(timer);
+		};
+	}, [loadFiles]);
 
 	const patch = useCallback((next: Partial<ScriptInput>) => {
 		setValues((prev) => ({ ...prev, ...next }));
@@ -340,6 +374,13 @@ export function ScriptForm({
 				argsText={argsText}
 				onArgsTextChange={changeArgs}
 				onChange={patch}
+				files={files}
+				filesDir={filesDir}
+				filesBusy={filesBusy}
+				filesError={filesError}
+				onRefreshFiles={() => {
+					void loadFiles();
+				}}
 			/>
 			<FlagsFields values={values} onChange={patch} />
 			{error === null ? null : (

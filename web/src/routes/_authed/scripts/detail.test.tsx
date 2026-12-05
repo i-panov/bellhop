@@ -105,6 +105,19 @@ function apiFetch(
 		if (url === "/api/scripts/42" && init?.method === "DELETE") {
 			return new Response(null, { status: 204 });
 		}
+		if (url === "/api/scripts/files") {
+			return jsonResponse({
+				dir: "/home/ilya/scripts",
+				files: [
+					{
+						name: "backup.sh",
+						path: script.path,
+						size: 12,
+						modifiedAt: "2026-12-05T12:00:00Z",
+					},
+				],
+			});
+		}
 		if (url === "/api/scripts") {
 			return jsonResponse(items);
 		}
@@ -139,7 +152,7 @@ describe("script detail", () => {
 			await screen.findByRole("heading", { name: "Бэкап" }),
 		).toBeInTheDocument();
 		expect(screen.getByLabelText("Имя")).toHaveValue("Бэкап");
-		expect(screen.getByLabelText("Путь")).toHaveValue(script.path);
+		expect(screen.getByLabelText("Файл")).toHaveValue(script.path);
 		expect(screen.getByLabelText("Аргументы (через запятую)")).toHaveValue(
 			"--fast",
 		);

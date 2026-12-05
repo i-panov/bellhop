@@ -34,7 +34,7 @@ func newSettingsServer(t *testing.T) (*Server, *store.Store) {
 		Rollups:  emptyHistory{},
 		Auth:     stubAuth{},
 		Store:    st,
-		Registry: scripts.NewRegistry([]string{t.TempDir()}),
+		Registry: scripts.NewRegistry(t.TempDir()),
 		Runner:   scripts.NewRunner(scripts.ShellExecutor{}, scripts.Config{LogDir: t.TempDir()}),
 	}), st
 }

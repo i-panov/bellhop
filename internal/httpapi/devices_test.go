@@ -37,7 +37,7 @@ func newDevicesServer(t *testing.T) (*Server, *auth.Manager, *store.Store) {
 		Auth:     mgr,
 		Passkeys: mgr,
 		Store:    st,
-		Registry: scripts.NewRegistry([]string{t.TempDir()}),
+		Registry: scripts.NewRegistry(t.TempDir()),
 		Runner:   scripts.NewRunner(scripts.ShellExecutor{}, scripts.Config{LogDir: t.TempDir()}),
 	})
 

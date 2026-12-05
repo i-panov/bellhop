@@ -200,6 +200,7 @@ func (srv *Server) WaitRuns(ctx context.Context) error {
 // registerScriptRoutes добавляет маршруты реестра скриптов и запусков.
 func (srv *Server) registerScriptRoutes() {
 	srv.mux.HandleFunc("GET /api/scripts", srv.requireSession(srv.handleScriptsList))
+	srv.mux.HandleFunc("GET /api/scripts/files", srv.requireSession(srv.handleScriptFiles))
 	srv.mux.HandleFunc("POST /api/scripts", srv.requireSession(srv.handleScriptCreate))
 	srv.mux.HandleFunc("PATCH /api/scripts/{id}", srv.requireSession(srv.handleScriptPatch))
 	srv.mux.HandleFunc("DELETE /api/scripts/{id}", srv.requireSession(srv.handleScriptDelete))
@@ -222,21 +223,32 @@ func (srv *Server) handleScriptsList(w http.ResponseWriter, r *http.Request) {
 	srv.writeJSON(w, http.StatusOK, items)
 }
 
+// handleScriptFiles отдаёт список исполняемых файлов в папке скриптов.
+func (srv *Server) handleScriptFiles(w http.ResponseWriter, r *http.Request) {
+	list, err := srv.deps.Registry.ListFiles()
+	if err != nil {
+		srv.writeInternalError(w, "list script files", err)
+
+		return
+	}
+	srv.writeJSON(w, http.StatusOK, list)
+}
+
 // handleScriptCreate проверяет и сохраняет новый скрипт.
 func (srv *Server) handleScriptCreate(w http.ResponseWriter, r *http.Request) {
 	var input scripts.Script
 	if !srv.decodeScript(w, r, &input) {
 		return
 	}
+	// Создание скрипта — это потенциальное выполнение кода: требуем passkey
+	// независимо от флага dangerous.
+	if !srv.requireStepUp(w, r) {
+		return
+	}
 	normalized, err := srv.deps.Registry.Validate(input)
 	if err != nil {
 		srv.writeError(w, http.StatusUnprocessableEntity, "invalid_script", err.Error())
 
-		return
-	}
-	// Создание опасного скрипта — такое же опасное действие, как его запуск:
-	// без свежего step-up оно открывало бы обход проверки на запуске.
-	if normalized.Dangerous && !srv.requireStepUp(w, r) {
 		return
 	}
 	created, err := srv.deps.Store.CreateScript(r.Context(), &normalized)
@@ -257,21 +269,15 @@ func (srv *Server) handleScriptPatch(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	// Любая правка скрипта может изменить выполняемый код: passkey обязателен.
+	if !srv.requireStepUp(w, r) {
+		return
+	}
 	script, err := srv.deps.Store.GetScript(r.Context(), id)
 	if err != nil {
 		srv.writeStoreError(w, "get script", "script", err)
 
 		return
-	}
-	// Правка опасного скрипта требует step-up даже при выключении флага:
-	// иначе опасное действие можно было бы подготовить или ослабить без
-	// подтверждения.
-	confirmed := false
-	if script.Dangerous {
-		if !srv.requireStepUp(w, r) {
-			return
-		}
-		confirmed = true
 	}
 	var patch scriptPatch
 	if !srv.decodeScript(w, r, &patch) {
@@ -281,10 +287,6 @@ func (srv *Server) handleScriptPatch(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		srv.writeError(w, http.StatusUnprocessableEntity, "invalid_script", err.Error())
 
-		return
-	}
-	// Включение dangerous на обычном скрипте — тоже опасное действие.
-	if normalized.Dangerous && !confirmed && !srv.requireStepUp(w, r) {
 		return
 	}
 	if err := srv.deps.Store.UpdateScript(r.Context(), &normalized); err != nil {
@@ -303,6 +305,10 @@ func (srv *Server) handleScriptDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		srv.writeError(w, http.StatusBadRequest, "bad_id", "script id must be a positive number")
 
+		return
+	}
+	// Удаление скрипта тоже меняет набор доступного кода: passkey обязателен.
+	if !srv.requireStepUp(w, r) {
 		return
 	}
 	if runID, busy := srv.runs.activeRun(id); busy {

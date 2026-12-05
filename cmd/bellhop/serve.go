@@ -144,7 +144,7 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 		Procs:        procs.NewReader(""),
 		Sensors:      sensors,
 		Series:       series,
-		Registry:     scripts.NewRegistry(cfg.ScriptRoots),
+		Registry:     scripts.NewRegistry(cfg.ScriptsDir),
 		Runner: scripts.NewRunner(
 			scripts.ShellExecutor{RunPath: cfg.RunPath, RunHome: cfg.RunHome},
 			scripts.Config{

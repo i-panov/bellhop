@@ -90,7 +90,7 @@ func withScriptDeps(t *testing.T, deps Deps) Deps {
 	t.Helper()
 
 	deps.Store = storetest.Open(t, filepath.Join(t.TempDir(), "bellhop.db"))
-	deps.Registry = scripts.NewRegistry([]string{t.TempDir()})
+	deps.Registry = scripts.NewRegistry(t.TempDir())
 	deps.Runner = scripts.NewRunner(scripts.ShellExecutor{}, scripts.Config{LogDir: t.TempDir()})
 
 	return deps
@@ -107,7 +107,18 @@ func newScriptServer(t *testing.T, exec scripts.Executor) (*Server, *store.Store
 func newScriptServerWith(t *testing.T, exec scripts.Executor, cfg scripts.Config) (*Server, *store.Store, *Broker) {
 	t.Helper()
 
+	srv, st, broker, _ := newScriptServerWithDir(t, exec, cfg)
+
+	return srv, st, broker
+}
+
+// newScriptServerWithDir делает то же, но возвращает папку скриптов: тестам
+// создания path-скрипта нужен путь к разрешённому файлу.
+func newScriptServerWithDir(t *testing.T, exec scripts.Executor, cfg scripts.Config) (*Server, *store.Store, *Broker, string) {
+	t.Helper()
+
 	cfg.LogDir = t.TempDir()
+	scriptsDir := t.TempDir()
 	st := storetest.Open(t, filepath.Join(t.TempDir(), "bellhop.db"))
 	broker := NewBroker()
 	srv := New(Deps{
@@ -116,12 +127,28 @@ func newScriptServerWith(t *testing.T, exec scripts.Executor, cfg scripts.Config
 		Metrics:  metrics.NewSampler(),
 		Rollups:  &fakeHistory{},
 		Auth:     stubAuth{},
+		Passkeys: &stubPasskeys{},
 		Store:    st,
-		Registry: scripts.NewRegistry([]string{t.TempDir()}),
+		Registry: scripts.NewRegistry(scriptsDir),
 		Runner:   scripts.NewRunner(exec, cfg),
 	})
 
-	return srv, st, broker
+	return srv, st, broker, scriptsDir
+}
+
+// writeScriptFile создаёт исполняемый файл в папке скриптов теста.
+func writeScriptFile(t *testing.T, dir, name string) string {
+	t.Helper()
+
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\ntrue\n"), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatalf("chmod script: %v", err)
+	}
+
+	return path
 }
 
 // seedScript сохраняет включённый inline-скрипт и возвращает запись.
@@ -219,11 +246,17 @@ func runScript(t *testing.T, srv *Server, scriptID int64) int64 {
 func TestScriptCRUD(t *testing.T) {
 	t.Parallel()
 
-	srv, _, _ := newScriptServer(t, &fakeExecutor{})
+	srv, _, _, scriptsDir := newScriptServerWithDir(t, &fakeExecutor{}, scripts.Config{})
 	handler := srv.Handler()
+	file := writeScriptFile(t, scriptsDir, "backup.sh")
+	payload, err := json.Marshal(map[string]any{
+		"name": "Backup", "kind": "path", "path": file, "enabled": true,
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
 
-	created := doScriptRequest(t, handler, http.MethodPost, "/api/scripts",
-		`{"name":"Backup","kind":"inline","inline":"echo hi","enabled":true}`)
+	created := doScriptRequest(t, handler, http.MethodPost, "/api/scripts", string(payload))
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create status = %d, want 201: %s", created.Code, created.Body)
 	}
@@ -233,6 +266,9 @@ func TestScriptCRUD(t *testing.T) {
 	}
 	if script.TimeoutSec != 300 {
 		t.Errorf("timeout = %d, want default 300", script.TimeoutSec)
+	}
+	if script.Kind != scripts.KindPath || script.Path != file {
+		t.Errorf("created = %+v, want path script %q", script, file)
 	}
 	path := "/api/scripts/" + strconv.FormatInt(script.ID, 10)
 
@@ -253,7 +289,7 @@ func TestScriptCRUD(t *testing.T) {
 	if updated.Name != "Renamed" || updated.TimeoutSec != 60 {
 		t.Errorf("patched = %+v, want Renamed/60", updated)
 	}
-	if updated.Inline != "echo hi" || updated.Kind != scripts.KindInline {
+	if updated.Path != file || updated.Kind != scripts.KindPath {
 		t.Errorf("patch changed unset fields: %+v", updated)
 	}
 
@@ -280,6 +316,26 @@ func TestScriptCRUD(t *testing.T) {
 	empty := doScriptRequest(t, handler, http.MethodGet, "/api/scripts", "")
 	if items := decodeScriptBody[[]scripts.Script](t, empty); len(items) != 0 {
 		t.Errorf("list after delete = %+v, want empty", items)
+	}
+}
+
+func TestScriptFilesList(t *testing.T) {
+	t.Parallel()
+
+	srv, _, _, scriptsDir := newScriptServerWithDir(t, &fakeExecutor{}, scripts.Config{})
+	writeScriptFile(t, scriptsDir, "b.sh")
+	writeScriptFile(t, scriptsDir, "a.sh")
+
+	rec := doScriptRequest(t, srv.Handler(), http.MethodGet, "/api/scripts/files", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("files status = %d, want 200: %s", rec.Code, rec.Body)
+	}
+	list := decodeScriptBody[scripts.FileList](t, rec)
+	if list.Dir != scriptsDir {
+		t.Errorf("dir = %q, want %q", list.Dir, scriptsDir)
+	}
+	if len(list.Files) != 2 || list.Files[0].Name != "a.sh" || list.Files[1].Name != "b.sh" {
+		t.Errorf("files = %+v, want a.sh and b.sh", list.Files)
 	}
 }
 

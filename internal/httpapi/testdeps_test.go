@@ -22,7 +22,7 @@ func testDeps(t *testing.T) httpapi.Deps {
 		Rollups:  stubRollups{},
 		Auth:     &stubAuth{},
 		Store:    storetest.Open(t, filepath.Join(t.TempDir(), "bellhop.db")),
-		Registry: scripts.NewRegistry([]string{t.TempDir()}),
+		Registry: scripts.NewRegistry(t.TempDir()),
 		Runner:   scripts.NewRunner(scripts.ShellExecutor{}, scripts.Config{LogDir: t.TempDir()}),
 	}
 }

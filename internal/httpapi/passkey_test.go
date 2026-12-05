@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -140,6 +141,16 @@ func (stub *stubPasskeys) credentialAssertion() *protocol.CredentialAssertion {
 func newPasskeyServer(t *testing.T, passkeys PasskeyAuth) (*Server, *store.Store) {
 	t.Helper()
 
+	srv, st, _ := newPasskeyServerWithDir(t, passkeys)
+
+	return srv, st
+}
+
+// newPasskeyServerWithDir возвращает ещё и папку скриптов для path-скриптов.
+func newPasskeyServerWithDir(t *testing.T, passkeys PasskeyAuth) (*Server, *store.Store, string) {
+	t.Helper()
+
+	scriptsDir := t.TempDir()
 	st := storetest.Open(t, filepath.Join(t.TempDir(), "passkey.db"))
 	srv := New(Deps{
 		Version:  "test-1",
@@ -149,11 +160,11 @@ func newPasskeyServer(t *testing.T, passkeys PasskeyAuth) (*Server, *store.Store
 		Auth:     stubAuth{},
 		Passkeys: passkeys,
 		Store:    st,
-		Registry: scripts.NewRegistry([]string{t.TempDir()}),
+		Registry: scripts.NewRegistry(scriptsDir),
 		Runner:   scripts.NewRunner(&fakeExecutor{}, scripts.Config{LogDir: t.TempDir()}),
 	})
 
-	return srv, st
+	return srv, st, scriptsDir
 }
 
 // doPasskeyRequest выполняет запрос с cookie сессии.
@@ -425,7 +436,7 @@ func TestPasskeyUnavailableWithNilWebAuthn(t *testing.T) {
 		Auth:     mgr,
 		Passkeys: mgr,
 		Store:    st,
-		Registry: scripts.NewRegistry([]string{t.TempDir()}),
+		Registry: scripts.NewRegistry(t.TempDir()),
 		Runner:   scripts.NewRunner(&fakeExecutor{}, scripts.Config{LogDir: t.TempDir()}),
 	})
 	handler := srv.Handler()
@@ -469,14 +480,41 @@ func TestPasskeyUnavailableWithNilWebAuthn(t *testing.T) {
 	}
 }
 
+func TestScriptCRUDRequiresStepUp(t *testing.T) {
+	t.Parallel()
+
+	passkeys := &stubPasskeys{challengeID: "challenge-1", stepUpErr: auth.ErrStepUpRequired}
+	srv, st, scriptsDir := newPasskeyServerWithDir(t, passkeys)
+	handler := srv.Handler()
+	file := writeScriptFile(t, scriptsDir, "plain.sh")
+	body := fmt.Sprintf(`{"name":"Plain","kind":"path","path":%q,"enabled":true}`, file)
+
+	created := doPasskeyRequest(t, handler, http.MethodPost, "/api/scripts", body)
+	if created.Code != http.StatusForbidden {
+		t.Fatalf("create status = %d, want 403: %s", created.Code, created.Body)
+	}
+
+	record := createScriptRecord(t, st, scriptsDir, "existing", false)
+	path := "/api/scripts/" + strconv.FormatInt(record.ID, 10)
+	patched := doPasskeyRequest(t, handler, http.MethodPatch, path, `{"name":"Renamed"}`)
+	if patched.Code != http.StatusForbidden {
+		t.Fatalf("patch status = %d, want 403: %s", patched.Code, patched.Body)
+	}
+	deleted := doPasskeyRequest(t, handler, http.MethodDelete, path, "")
+	if deleted.Code != http.StatusForbidden {
+		t.Fatalf("delete status = %d, want 403: %s", deleted.Code, deleted.Body)
+	}
+}
+
 // TestDangerousScriptCreateRequiresStepUp проверяет step-up на создание
 // опасного скрипта и успешное создание после подтверждения.
 func TestDangerousScriptCreateRequiresStepUp(t *testing.T) {
 	t.Parallel()
 
 	passkeys := &stubPasskeys{stepUpErr: auth.ErrStepUpRequired}
-	srv, _ := newPasskeyServer(t, passkeys)
-	body := `{"name":"Danger","kind":"inline","inline":"true","enabled":true,"dangerous":true}`
+	srv, _, scriptsDir := newPasskeyServerWithDir(t, passkeys)
+	file := writeScriptFile(t, scriptsDir, "danger.sh")
+	body := fmt.Sprintf(`{"name":"Danger","kind":"path","path":%q,"enabled":true,"dangerous":true}`, file)
 
 	denied := doPasskeyRequest(t, srv.Handler(), http.MethodPost, "/api/scripts", body)
 	if denied.Code != http.StatusForbidden {
@@ -506,9 +544,9 @@ func TestDangerousScriptPatchRequiresStepUp(t *testing.T) {
 	t.Parallel()
 
 	passkeys := &stubPasskeys{stepUpErr: auth.ErrStepUpRequired}
-	srv, st := newPasskeyServer(t, passkeys)
-	dangerous := createScriptRecord(t, st, "Danger", true)
-	plain := createScriptRecord(t, st, "Plain", false)
+	srv, st, scriptsDir := newPasskeyServerWithDir(t, passkeys)
+	dangerous := createScriptRecord(t, st, scriptsDir, "danger", true)
+	plain := createScriptRecord(t, st, scriptsDir, "plain", false)
 	handler := srv.Handler()
 
 	offPath := "/api/scripts/" + strconv.FormatInt(dangerous.ID, 10)
@@ -541,11 +579,12 @@ func TestDangerousScriptPatchRequiresStepUp(t *testing.T) {
 }
 
 // createScriptRecord сохраняет скрипт в обход HTTP-слоя.
-func createScriptRecord(t *testing.T, st *store.Store, name string, dangerous bool) scripts.Script {
+func createScriptRecord(t *testing.T, st *store.Store, dir, name string, dangerous bool) scripts.Script {
 	t.Helper()
 
 	created, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: name, Kind: scripts.KindInline, Inline: "true", Enabled: true, Dangerous: dangerous,
+		Name: name, Kind: scripts.KindPath, Path: writeScriptFile(t, dir, name+".sh"),
+		Enabled: true, Dangerous: dangerous,
 	})
 	if err != nil {
 		t.Fatalf("create script %q: %v", name, err)
