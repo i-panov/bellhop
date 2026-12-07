@@ -4,4 +4,8 @@ web/node_modules/
 web/dist/
 internal/webui/dist/
 .env
+.env.*
+!*.env.example
 *.tsbuildinfo
+web/coverage/
+web/dev-dist/

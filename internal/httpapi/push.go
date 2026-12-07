@@ -128,13 +128,14 @@ func validPushSubscription(sub push.Subscription) bool {
 	return validPushEndpoint(sub.Endpoint) && sub.P256dh != "" && sub.Auth != ""
 }
 
-// validPushEndpoint проверяет, что endpoint — абсолютный http(s)-адрес:
-// именно по нему сервер будет отправлять уведомления.
+// validPushEndpoint проверяет, что endpoint — абсолютный https-адрес:
+// именно по нему сервер будет отправлять уведомления. http запрещён:
+// смешанный контент и риск перехвата capability-URL.
 func validPushEndpoint(endpoint string) bool {
 	parsed, err := url.Parse(endpoint)
 	if err != nil {
 		return false
 	}
 
-	return (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Host != ""
+	return parsed.Scheme == "https" && parsed.Hostname() != ""
 }

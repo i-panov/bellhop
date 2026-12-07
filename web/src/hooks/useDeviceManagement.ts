@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, humanizeError } from "../api/client";
 import { settingsApi } from "../api/settings";
 import type { Device } from "../api/types";
-import type { SecurityNotice } from "../components/settings/SettingsSections";
+import type { SecurityNotice } from "../lib/securityNotice";
 import { useLive } from "./useLiveEvents";
 import { usePasskey } from "./usePasskey";
 

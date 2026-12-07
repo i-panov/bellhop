@@ -218,6 +218,7 @@ func TestPushSubscribeRejectsMalformed(t *testing.T) {
 		`{"endpoint":"https://push.example/sub/1","p256dh":"browser-key"}`,
 		`{"endpoint":"","p256dh":"browser-key","auth":"browser-auth"}`,
 		`{"endpoint":"not a url","p256dh":"browser-key","auth":"browser-auth"}`,
+		`{"endpoint":"http://push.example/sub/1","p256dh":"browser-key","auth":"browser-auth"}`,
 	}
 	for _, body := range bodies {
 		rec := doScriptRequest(t, srv.Handler(), http.MethodPost, "/api/push/subscribe", body)

@@ -8,9 +8,13 @@ package push
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	neturl "net/url"
+	"slices"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -57,6 +61,10 @@ type Service struct {
 	st     *store.Store
 	keys   Keys
 	logger *slog.Logger
+	// AllowPrivateEndpoints разрешает приватные/loopback-адреса endpoint'ов.
+	// По умолчанию запрещены (защита от SSRF через подмену DNS). Включать
+	// только в тестах с локальным httptest-сервером.
+	AllowPrivateEndpoints bool
 	// client — транспорт рассылки; поле, а не константа, чтобы тест мог
 	// подменить его, не поднимая сеть.
 	client webpush.HTTPClient
@@ -72,12 +80,25 @@ func NewService(st *store.Store, keys Keys, logger *slog.Logger) *Service {
 		logger = slog.Default()
 	}
 
-	return &Service{
-		st:     st,
-		keys:   keys,
-		logger: logger,
-		client: &http.Client{Timeout: notifyTimeout},
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok || transport == nil {
+		transport = &http.Transport{}
 	}
+	transport = transport.Clone()
+	// Прокси обошёл бы проверку endpoint: dialContext увидел бы адрес
+	// прокси, а не push-сервиса. Деплои с egress-прокси это не поддерживают:
+	// прямой выход в интернет обязателен (см. README).
+	transport.Proxy = nil
+	svc := &Service{st: st, keys: keys, logger: logger}
+	transport.DialContext = svc.dialContext
+	svc.client = &http.Client{
+		Timeout: notifyTimeout,
+		// Не следуем редиректам: иначе endpoint-фильтр обходится.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     transport,
+	}
+
+	return svc
 }
 
 // EnsureKeys возвращает сохранённые VAPID-ключи, а при их отсутствии
@@ -106,6 +127,10 @@ func EnsureKeys(ctx context.Context, st *store.Store) (Keys, error) {
 	}
 	if err := st.SetSetting(ctx, settingVAPIDPrivate, generatedPrivate); err != nil {
 		return Keys{}, fmt.Errorf("save vapid private key: %w", err)
+	}
+	// Смена VAPID-пары делает старые подписки недействительными.
+	if err := st.DeleteAllPushSubscriptions(ctx); err != nil {
+		return Keys{}, fmt.Errorf("clear push subscriptions: %w", err)
 	}
 
 	return Keys{Public: generatedPublic, Private: generatedPrivate, Subject: defaultSubject}, nil
@@ -166,6 +191,55 @@ func (s *Service) PublicKey() string {
 	return s.keys.Public
 }
 
+// dialContext резолвит адрес и дозванивает именно проверенный IP, чтобы
+// DNS-rebinding не обходил проверку. Приватные/loopback-IP отвергаются,
+// кроме явно разрешённых для тестов (AllowPrivateEndpoints).
+func (s *Service) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+
+	var ips []net.IP
+	if ip := net.ParseIP(host); ip != nil {
+		ips = []net.IP{ip}
+	} else {
+		ips, err = net.DefaultResolver.LookupIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(ips) == 0 {
+		return nil, errNoPushAddress
+	}
+	if !s.AllowPrivateEndpoints && slices.ContainsFunc(ips, isPrivateIP) {
+		return nil, errPushPrivate
+	}
+
+	dialer := &net.Dialer{Timeout: notifyTimeout}
+	var lastErr error
+	for _, ip := range ips {
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+
+	return nil, lastErr
+}
+
+var (
+	errPushPrivate   = errors.New("push endpoint resolves to a private address")
+	errNoPushAddress = errors.New("no addresses for host")
+)
+
+// isPrivateIP сообщает, что адрес недоступен для внешнего push-сервиса.
+func isPrivateIP(ip net.IP) bool {
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
 // send доставляет одно уведомление. Истёкшая подписка (404/410) удаляется:
 // push-сервис уже забыл endpoint, хранить его дальше бессмысленно.
 func (s *Service) send(ctx context.Context, item *store.PushSubscription, body []byte) {
@@ -181,24 +255,35 @@ func (s *Service) send(ctx context.Context, item *store.PushSubscription, body [
 		VAPIDPrivateKey: s.keys.Private,
 	})
 	if err != nil {
-		s.logger.Warn("push send", "endpoint", item.Endpoint, "error", err)
+		s.logger.Warn("push send", "endpoint_host", endpointHost(item.Endpoint), "error", err)
 
 		return
 	}
 	defer response.Body.Close() //nolint:errcheck // тело ответа только закрывается.
-	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusGone {
+	switch response.StatusCode {
+	case http.StatusNotFound, http.StatusGone:
 		s.prune(ctx, item.Endpoint)
+	default:
+		if response.StatusCode >= http.StatusMultipleChoices {
+			s.logger.Warn("push rejected", "endpoint_host", endpointHost(item.Endpoint), "status", response.StatusCode)
+		}
+	}
+}
 
-		return
+// endpointHost возвращает только host endpoint для логов: полный URL —
+// capability-секрет push-сервиса.
+func endpointHost(endpoint string) string {
+	parsed, err := neturl.Parse(endpoint)
+	if err != nil {
+		return "unknown"
 	}
-	if response.StatusCode >= http.StatusMultipleChoices {
-		s.logger.Warn("push rejected", "endpoint", item.Endpoint, "status", response.StatusCode)
-	}
+
+	return parsed.Hostname()
 }
 
 // prune удаляет подписку, отвергнутую push-сервисом.
 func (s *Service) prune(ctx context.Context, endpoint string) {
 	if err := s.st.DeletePushSubscription(ctx, endpoint); err != nil {
-		s.logger.Warn("prune push subscription", "endpoint", endpoint, "error", err)
+		s.logger.Warn("prune push subscription", "endpoint_host", endpointHost(endpoint), "error", err)
 	}
 }

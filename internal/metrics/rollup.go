@@ -88,7 +88,7 @@ func NewRolluper() *Rolluper {
 func (rp *Rolluper) Add(snap Snapshot) []Sample { //nolint:gocritic // Snapshot неизменяем: копия дешевле указателя.
 	var closed []Sample
 	if !rp.lastAt.IsZero() && snap.At.Before(rp.lastAt) {
-		closed = rp.FlushAll()
+		closed = rp.closeAhead(snap.At.Unix())
 		slog.Default().Warn("metrics clock stepped back",
 			"previous", rp.lastAt, "current", snap.At, "closed", len(closed))
 	}
@@ -127,6 +127,26 @@ func (rp *Rolluper) FlushAll() []Sample {
 	}
 
 	return samples
+}
+
+// closeAhead закрывает бакеты, не совпадающие с окном нового замера, но не
+// повторяет ключ окна, в которое тот попадёт: иначе повторный (res, ts)
+// игнорируется хранилищем и теряются новые данные.
+func (rp *Rolluper) closeAhead(seconds int64) []Sample {
+	var closed []Sample
+	for index := range rp.buckets {
+		res := tierTable[index].Res
+		newStart := seconds / res * res
+		open := &rp.buckets[index]
+		if open.count == 0 || open.start == newStart {
+			continue
+		}
+		if sample, ok := rp.close(index); ok {
+			closed = append(closed, sample)
+		}
+	}
+
+	return closed
 }
 
 // close отдаёт агрегат непустого бакета и очищает его.

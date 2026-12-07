@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
@@ -40,6 +41,8 @@ const (
 	stopTimeout = 10
 	// availableTimeout — предел проверки доступности демона.
 	availableTimeout = 2 * time.Second
+	// statsTimeout — предел одного замера CPU/RAM.
+	statsTimeout = 3 * time.Second
 )
 
 // Container — контейнер в списке панели.
@@ -137,7 +140,10 @@ func (cl *Client) Containers(ctx context.Context) ([]Container, error) {
 			CreatedAt: time.Unix(item.Created, 0).UTC(),
 		}
 		if item.State == container.StateRunning {
-			live.CPU, live.MemUsed, live.MemMax = cl.stats(ctx, item.ID)
+			// Один медленный контейнер не должен подвешивать весь список.
+			statCtx, cancel := context.WithTimeout(ctx, statsTimeout)
+			live.CPU, live.MemUsed, live.MemMax = cl.stats(statCtx, item.ID)
+			cancel()
 		}
 		out = append(out, live)
 	}
@@ -343,16 +349,38 @@ func tailArg(tail int) string {
 // stdcopy снимает восьмибайтовые заголовки stdout/stderr.
 func demuxLogs(src io.ReadCloser) io.ReadCloser {
 	reader, writer := io.Pipe()
+	var once sync.Once
+	closeSrc := func() error {
+		var err error
+		once.Do(func() { err = src.Close() })
+
+		return err
+	}
 	go func() {
 		_, copyErr := stdcopy.StdCopy(writer, writer, src)
-		closeErr := src.Close()
+		closeErr := closeSrc()
 		// CloseWithError сообщает ошибку только уже закрытому pipe; её некуда
 		// вернуть, а ошибки копирования и закрытия уходят читателю.
 		writer.CloseWithError(errors.Join(copyErr, closeErr))
 	}()
 
-	return reader
+	return &demuxReadCloser{
+		Reader: reader,
+		close: func() error {
+			srcErr := closeSrc()
+			readerErr := reader.Close()
+			return errors.Join(srcErr, readerErr)
+		},
+	}
 }
+
+// demuxReadCloser закрывает исходный поток при Close, чтобы разблокировать копию.
+type demuxReadCloser struct {
+	io.Reader
+	close func() error
+}
+
+func (d *demuxReadCloser) Close() error { return d.close() }
 
 // inspectError переводит ошибку inspect в sentinel или обёртку.
 func inspectError(id string, err error) error {

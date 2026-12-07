@@ -326,7 +326,7 @@ func (srv *Server) handleScriptDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	srv.publishScriptChanged(id, scriptActionDeleted)
-	if err := scripts.RemoveLogFiles(logs); err != nil {
+	if err := scripts.RemoveLogFiles(srv.deps.Runner.LogDir(), logs); err != nil {
 		srv.deps.Logger.Warn("remove run logs", "script_id", id, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -905,17 +905,9 @@ func runTopic(id int64) string {
 }
 
 // logPathInDir проверяет, что путь лога абсолютен и лежит внутри каталога,
-// которым владеет раннер.
+// которым владеет раннер. Единая реализация — scripts.IsPathInDir.
 func logPathInDir(dir, path string) bool {
-	if path == "" || !filepath.IsAbs(path) {
-		return false
-	}
-	rel, err := filepath.Rel(dir, path)
-	if err != nil {
-		return false
-	}
-
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return scripts.IsPathInDir(dir, path)
 }
 
 // apply накладывает заданные поля на загруженный скрипт.

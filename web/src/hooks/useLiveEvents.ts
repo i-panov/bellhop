@@ -114,6 +114,16 @@ function useLiveEvents(): LiveState {
 		}));
 	}, []);
 
+	// После reconnect перечитываем не только активные запуски, но и списки:
+	// события, пропущенные пока поток был закрыт, не воспроизводятся.
+	const reconnect = useCallback(() => {
+		bump("scripts");
+		bump("settings");
+		bump("devices");
+		bump("runs");
+		void loadActive();
+	}, [bump, loadActive]);
+
 	useEffect(() => {
 		mountedRef.current = true;
 		return () => {
@@ -146,7 +156,7 @@ function useLiveEvents(): LiveState {
 				bump("devices");
 			},
 		},
-		onReconnect: loadActive,
+		onReconnect: reconnect,
 	});
 
 	return { active, versions, lastRunEvent };

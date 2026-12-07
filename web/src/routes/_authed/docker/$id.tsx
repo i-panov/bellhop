@@ -65,7 +65,13 @@ function splitLines(text: string): string[] {
 // ContainerLogs держит журнал контейнера: снимок последних строк, затем живой
 // SSE-поток. Следование за потоком можно выключить — новые строки всё равно
 // дописываются, но экран не дёргается вниз.
-function ContainerLogs({ id }: { id: string }) {
+function ContainerLogs({
+	id,
+	active = true,
+}: {
+	id: string;
+	active?: boolean;
+}) {
 	const [lines, setLines] = useState<string[]>([]);
 	const [ready, setReady] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -121,19 +127,16 @@ function ContainerLogs({ id }: { id: string }) {
 		});
 	}, []);
 
-	const { status } = useSSE<{ line?: string }>(
-		`/api/stream/docker/${id}/logs`,
-		{
-			enabled: ready,
-			eventName: "line",
-			onMessage: (data) => {
-				if (typeof data.line === "string") {
-					appendLine(data.line);
-				}
-			},
-			onReconnect: loadTail,
+	useSSE<{ line?: string }>(`/api/stream/docker/${id}/logs`, {
+		enabled: ready && active,
+		eventName: "line",
+		onMessage: (data) => {
+			if (typeof data.line === "string") {
+				appendLine(data.line);
+			}
 		},
-	);
+		onReconnect: loadTail,
+	});
 
 	// Автоскролл только при включённом следовании и только когда пользователь
 	// уже у нижней кромки: иначе чтение середины журнала дёргалось бы вниз.
@@ -160,13 +163,6 @@ function ContainerLogs({ id }: { id: string }) {
 			element.scrollHeight - element.scrollTop - element.clientHeight < 48;
 	}
 
-	const streamLabel =
-		status === "open"
-			? "поток подключён"
-			: status === "closed"
-				? "поток закрыт"
-				: "подключение…";
-
 	return (
 		<div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950/60">
 			<div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-3 py-2 text-xs">
@@ -183,7 +179,7 @@ function ContainerLogs({ id }: { id: string }) {
 					Следовать
 				</button>
 				<span className="text-slate-500">
-					{formatNumber(lines.length)} строк · {streamLabel}
+					{formatNumber(lines.length)} строк
 				</span>
 			</div>
 			{error === null ? null : (
@@ -208,14 +204,6 @@ function ContainerLogs({ id }: { id: string }) {
 				<div ref={endRef} aria-hidden />
 			</div>
 		</div>
-	);
-}
-
-function DockerLogsHint() {
-	return (
-		<p className="text-xs text-slate-500">
-			Журнал обновляется в реальном времени, пока контейнер работает.
-		</p>
 	);
 }
 
@@ -392,8 +380,10 @@ function DockerContainerPage() {
 				</p>
 			) : null}
 
-			<ContainerLogs id={container.id} />
-			<DockerLogsHint />
+			<ContainerLogs
+				id={container.id}
+				active={activeStates.has(container.state)}
+			/>
 
 			<ConfirmDialog
 				open={pending !== null}

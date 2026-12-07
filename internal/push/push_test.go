@@ -165,6 +165,8 @@ func TestNotifyDeliversEncryptedPayload(t *testing.T) {
 	}
 	logger, _ := testLogger()
 	svc := push.NewService(st, keys, logger)
+	// Тестовый endpoint — локальный httptest-сервер.
+	svc.AllowPrivateEndpoints = true
 	server, received := captureEndpoint(t, http.StatusCreated)
 	p256dh, auth := newBrowserKeys(t)
 	if err := svc.Subscribe(t.Context(), deviceID, push.Subscription{
@@ -220,6 +222,8 @@ func TestNotifyPrunesGoneSubscription(t *testing.T) {
 		t.Fatalf("EnsureKeys() error = %v", err)
 	}
 	svc := push.NewService(st, keys, nil)
+	// Тестовый endpoint — локальный httptest-сервер.
+	svc.AllowPrivateEndpoints = true
 	server, received := captureEndpoint(t, http.StatusGone)
 	p256dh, auth := newBrowserKeys(t)
 	if err := svc.Subscribe(t.Context(), deviceID, push.Subscription{
@@ -256,6 +260,8 @@ func TestNotifyKeepsSubscriptionAfterServerError(t *testing.T) {
 	}
 	logger, logs := testLogger()
 	svc := push.NewService(st, keys, logger)
+	// Тестовый endpoint — локальный httptest-сервер.
+	svc.AllowPrivateEndpoints = true
 	server, received := captureEndpoint(t, http.StatusInternalServerError)
 	p256dh, auth := newBrowserKeys(t)
 	if err := svc.Subscribe(t.Context(), deviceID, push.Subscription{
@@ -379,6 +385,8 @@ func TestNotifyAsyncDelivers(t *testing.T) {
 		t.Fatalf("EnsureKeys() error = %v", err)
 	}
 	svc := push.NewService(st, keys, nil)
+	// Тестовый endpoint — локальный httptest-сервер.
+	svc.AllowPrivateEndpoints = true
 	server, received := captureEndpoint(t, http.StatusCreated)
 	p256dh, auth := newBrowserKeys(t)
 	if err := svc.Subscribe(t.Context(), deviceID, push.Subscription{
@@ -393,5 +401,35 @@ func TestNotifyAsyncDelivers(t *testing.T) {
 	case <-received:
 	case <-time.After(2 * time.Second):
 		t.Fatal("async notification was not delivered")
+	}
+}
+
+func TestEnsureKeysRegenerationPrunesSubscriptions(t *testing.T) {
+	t.Parallel()
+
+	st := storetest.Open(t, filepath.Join(t.TempDir(), "bellhop.db"))
+	deviceID := newDevice(t, st, "phone")
+	if _, err := push.EnsureKeys(t.Context(), st); err != nil {
+		t.Fatalf("EnsureKeys() error = %v", err)
+	}
+	p256dh, auth := newBrowserKeys(t)
+	if err := st.SavePushSubscription(t.Context(), deviceID, "https://push.example/old", p256dh, auth); err != nil {
+		t.Fatalf("seed subscription: %v", err)
+	}
+
+	// Ломаем половину пары: следующий EnsureKeys должен сгенерировать новую
+	// пару, а старые подписки при этом недействительны и удаляются.
+	if err := st.DeleteSetting(context.Background(), "vapid_private"); err != nil {
+		t.Fatalf("break key pair: %v", err)
+	}
+	if _, err := push.EnsureKeys(t.Context(), st); err != nil {
+		t.Fatalf("EnsureKeys() after break error = %v", err)
+	}
+	items, err := st.PushSubscriptions(t.Context())
+	if err != nil {
+		t.Fatalf("PushSubscriptions() error = %v", err)
+	}
+	if len(items) != 0 {
+		t.Errorf("subscriptions = %+v, want pruned after key rotation", items)
 	}
 }

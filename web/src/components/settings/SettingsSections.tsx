@@ -26,11 +26,7 @@ const permissionLabels = new Map<NotificationPermissionState, string>([
 	["unsupported", "не поддерживаются"],
 ]);
 
-export type SecurityNotice =
-	| { kind: "registered" }
-	| { kind: "unavailable" }
-	| { kind: "no_passkey" }
-	| { kind: "error"; message: string };
+import type { SecurityNotice } from "../../lib/securityNotice";
 
 export function LoadingState() {
 	return (

@@ -1,6 +1,6 @@
 import type { SensorSmart } from "../api/types";
 
-export type SensorSeriesGroup =
+type SensorSeriesGroup =
 	| "temperature"
 	| "network"
 	| "disk"

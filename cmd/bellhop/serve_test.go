@@ -357,7 +357,7 @@ func TestPruneRunsRemovesLogFiles(t *testing.T) {
 	}
 
 	// Пер-скриптовый лимит: у A остаются два свежих запуска, у B чистки нет.
-	pruneRunsWith(t.Context(), st, 2, 100, logger)
+	pruneRunsWith(t.Context(), st, logDir, 2, 100, logger)
 	for index := range 2 {
 		if _, err := os.Stat(paths[index]); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("pruned log %q still exists: %v", paths[index], err)
@@ -370,7 +370,7 @@ func TestPruneRunsRemovesLogFiles(t *testing.T) {
 	}
 
 	// Общий лимит: из четырёх записей остаются три самые свежие.
-	pruneRunsWith(t.Context(), st, 2, 3, logger)
+	pruneRunsWith(t.Context(), st, logDir, 2, 3, logger)
 	if _, err := os.Stat(paths[2]); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("globally pruned log %q still exists: %v", paths[2], err)
 	}

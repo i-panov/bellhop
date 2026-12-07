@@ -60,6 +60,16 @@ func (st *Store) DeletePushSubscription(ctx context.Context, endpoint string) er
 	return nil
 }
 
+// DeleteAllPushSubscriptions удаляет все подписки: используется при смене
+// VAPID-пары, после которой старые подписки недействительны.
+func (st *Store) DeleteAllPushSubscriptions(ctx context.Context) error {
+	if _, err := st.db.ExecContext(ctx, `DELETE FROM push_subscriptions`); err != nil {
+		return fmt.Errorf("delete all push subscriptions: %w", err)
+	}
+
+	return nil
+}
+
 // PushSubscriptions возвращает все подписки в порядке добавления.
 func (st *Store) PushSubscriptions(ctx context.Context) ([]PushSubscription, error) {
 	rows, err := st.db.QueryContext(ctx,

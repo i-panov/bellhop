@@ -171,3 +171,38 @@ func TestRolluperClosesBucketsOnClockStep(t *testing.T) {
 		}
 	}
 }
+
+func TestRolluperStepBackIntoSameWindow(t *testing.T) {
+	t.Parallel()
+
+	rolluper := metrics.NewRolluper()
+	rolluper.Add(metrics.Snapshot{At: rollupBase.Add(3 * time.Second), CPU: 10, TempC: 40})
+	rolluper.Add(metrics.Snapshot{At: rollupBase.Add(7 * time.Second), CPU: 20, TempC: 50})
+
+	// Шаг назад внутри того же десятисекундного окна: бакет не закрывается
+	// досрочно, иначе повторный (res, ts) проигнорируется хранилищем и свежие
+	// данные потеряются.
+	closed := rolluper.Add(metrics.Snapshot{At: rollupBase.Add(2 * time.Second), CPU: 30, TempC: 60})
+	for _, sample := range closed {
+		if sample.Res == metrics.Res10s {
+			t.Fatalf("10s bucket closed on same-window step back: %+v", sample)
+		}
+	}
+
+	samples, ok := rolluper.Flush(rollupBase.Add(10 * time.Second))
+	if !ok {
+		t.Fatal("Flush(+10s) = none, want the 10s bucket")
+	}
+	var ten *metrics.Sample
+	for index := range samples {
+		if samples[index].Res == metrics.Res10s {
+			ten = &samples[index]
+		}
+	}
+	if ten == nil {
+		t.Fatal("10s bucket missing after flush")
+	}
+	if ten.CPUAvg != 20 || ten.TempAvg != 50 {
+		t.Errorf("10s bucket = cpu %v temp %v, want averages of 10/20/30 and 40/50/60", ten.CPUAvg, ten.TempAvg)
+	}
+}

@@ -158,7 +158,7 @@ func newApp(ctx context.Context, cfg config.Config) (*app, error) {
 			},
 		),
 		RunPruner: func(pruneCtx context.Context) {
-			pruneRuns(pruneCtx, st, slog.Default())
+			pruneRuns(pruneCtx, st, filepath.Join(cfg.DataDir, runLogDir), slog.Default())
 		},
 	}
 	// Docker не обязателен: сбой конструктора оставляет раздел выключенным,
@@ -303,14 +303,16 @@ func (a *app) stop(ctx context.Context, background <-chan struct{}, logger *slog
 }
 
 // pruneRunsWith удаляет запуски сверх лимитов истории и их файлы логов.
-func pruneRunsWith(ctx context.Context, st *store.Store, perScript, total int, logger *slog.Logger) {
+// runsDir ограничивает удаление каталогом логов: повреждённая строка в базе
+// не должна удалять произвольный файл.
+func pruneRunsWith(ctx context.Context, st *store.Store, runsDir string, perScript, total int, logger *slog.Logger) {
 	paths, err := st.PruneRuns(ctx, perScript, total)
 	if err != nil {
 		logger.Warn("prune runs", "error", err)
 
 		return
 	}
-	if err := scripts.RemoveLogFiles(paths); err != nil {
+	if err := scripts.RemoveLogFiles(runsDir, paths); err != nil {
 		logger.Warn("remove pruned run logs", "error", err)
 	}
 	if len(paths) > 0 {
@@ -319,8 +321,8 @@ func pruneRunsWith(ctx context.Context, st *store.Store, perScript, total int, l
 }
 
 // pruneRuns применяет штатные лимиты истории запусков.
-func pruneRuns(ctx context.Context, st *store.Store, logger *slog.Logger) {
-	pruneRunsWith(ctx, st, runHistoryPerScript, runHistoryTotal, logger)
+func pruneRuns(ctx context.Context, st *store.Store, runsDir string, logger *slog.Logger) {
+	pruneRunsWith(ctx, st, runsDir, runHistoryPerScript, runHistoryTotal, logger)
 }
 
 // pruneChallenges удаляет истёкшие церемонии WebAuthn: брошенные входы и
@@ -353,11 +355,11 @@ func pruneExpiredAuth(ctx context.Context, st *store.Store, logger *slog.Logger)
 
 // pruneRunsLoop чистит историю, истёкшие церемонии и сессии сразу при старте
 // и далее раз в сутки.
-func pruneRunsLoop(ctx context.Context, st *store.Store, logger *slog.Logger) {
+func pruneRunsLoop(ctx context.Context, st *store.Store, runsDir string, logger *slog.Logger) {
 	ticker := time.NewTicker(runPruneInterval)
 	defer ticker.Stop()
 
-	pruneRuns(ctx, st, logger)
+	pruneRuns(ctx, st, runsDir, logger)
 	pruneChallenges(ctx, st, logger)
 	pruneExpiredAuth(ctx, st, logger)
 	for {
@@ -365,7 +367,7 @@ func pruneRunsLoop(ctx context.Context, st *store.Store, logger *slog.Logger) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			pruneRuns(ctx, st, logger)
+			pruneRuns(ctx, st, runsDir, logger)
 			pruneChallenges(ctx, st, logger)
 			pruneExpiredAuth(ctx, st, logger)
 		}
@@ -401,7 +403,9 @@ func runServe(ctx context.Context, cfg config.Config, configPath string) error {
 		group.Go(func() { application.sampler.Run(runCtx) })
 		group.Go(func() { metrics.PruneLoop(runCtx, application.st, cfg.MetricsTiers(), logger) })
 		group.Go(func() { metrics.PruneSeriesLoop(runCtx, application.st, metrics.SeriesTiers(), logger) })
-		group.Go(func() { pruneRunsLoop(runCtx, application.st, logger) })
+		group.Go(func() {
+			pruneRunsLoop(runCtx, application.st, filepath.Join(application.cfg.DataDir, runLogDir), logger)
+		})
 		if application.sensors != nil {
 			group.Go(func() { application.sensors.RunFast(runCtx, application.sampler.CurrentInterval) })
 			group.Go(func() { application.sensors.RunPeriodic(runCtx) })

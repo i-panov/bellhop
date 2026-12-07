@@ -5,7 +5,7 @@ import { ApiError, humanizeError } from "../api/client";
 import { getSession, invalidateSession } from "../api/session";
 import { settingsApi } from "../api/settings";
 import type { Device, Health, Session } from "../api/types";
-import type { SecurityNotice } from "../components/settings/SettingsSections";
+import type { SecurityNotice } from "../lib/securityNotice";
 import {
 	type DeviceManagement,
 	useDeviceManagement,
