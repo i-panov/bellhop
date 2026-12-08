@@ -5,12 +5,11 @@ import type { DeviceManagement } from "../../hooks/useDeviceManagement";
 import type { MetricsIntervalScreen } from "../../hooks/useMetricsInterval";
 import { useOnline } from "../../hooks/useOnline";
 import type { NotificationPermissionState } from "../../hooks/usePush";
+import { cardSpacedClass } from "../Card";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { DevicesSection } from "./DevicesSection";
 import { MonitoringSection } from "./MonitoringSection";
 
-const cardClass =
-	"space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4";
 const primaryButtonClass =
 	"rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-40";
 const secondaryButtonClass =
@@ -86,7 +85,7 @@ function DeviceSection({
 }) {
 	const online = useOnline();
 	return (
-		<section aria-labelledby="settings-device" className={cardClass}>
+		<section aria-labelledby="settings-device" className={cardSpacedClass}>
 			<SectionTitle id="settings-device">Устройство</SectionTitle>
 			<p className="text-sm text-slate-300">
 				Текущее устройство:{" "}
@@ -161,7 +160,7 @@ function SecuritySection({
 	const unavailable = notice?.kind === "unavailable";
 	const online = useOnline();
 	return (
-		<section aria-labelledby="settings-security" className={cardClass}>
+		<section aria-labelledby="settings-security" className={cardSpacedClass}>
 			<SectionTitle id="settings-security">Безопасность</SectionTitle>
 			<p className="text-xs text-slate-500">
 				Passkey заменяет пароль и подтверждает опасные действия (например, отзыв
@@ -212,7 +211,7 @@ function PushSection({
 }) {
 	const online = useOnline();
 	return (
-		<section aria-labelledby="settings-push" className={cardClass}>
+		<section aria-labelledby="settings-push" className={cardSpacedClass}>
 			<SectionTitle id="settings-push">Уведомления</SectionTitle>
 			<p className="text-sm text-slate-300">
 				Разрешение: {permissionLabels.get(permission) ?? "неизвестно"}
@@ -287,7 +286,7 @@ function SubsystemRow({
 
 function AboutSection({ health }: { health: Health | null }) {
 	return (
-		<section aria-labelledby="settings-about" className={cardClass}>
+		<section aria-labelledby="settings-about" className={cardSpacedClass}>
 			<SectionTitle id="settings-about">О панели</SectionTitle>
 			<p className="text-sm text-slate-300">
 				Версия:{" "}

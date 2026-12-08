@@ -65,6 +65,8 @@ export function useSettingsScreen(): SettingsScreen {
 	const logoutRef = useRef(false);
 	const passkeyRef = useRef(false);
 	const pushRef = useRef(false);
+	// Поколение загрузки: ответ устаревшего retry не должен затирать свежий.
+	const generationRef = useRef(0);
 
 	const { registerPasskey } = usePasskey();
 	const push = usePush();
@@ -106,10 +108,12 @@ export function useSettingsScreen(): SettingsScreen {
 	}, []);
 
 	useEffect(() => {
+		const current = generationRef.current + 1;
+		generationRef.current = current;
 		let active = true;
 		const task = async () => {
 			const next = await loadData();
-			if (active) {
+			if (active && generationRef.current === current) {
 				setState(next);
 			}
 		};
@@ -120,8 +124,14 @@ export function useSettingsScreen(): SettingsScreen {
 	}, [loadData]);
 
 	function retry() {
+		const current = generationRef.current + 1;
+		generationRef.current = current;
 		setState({ kind: "loading" });
-		void loadData().then((next) => setState(next));
+		void loadData().then((next) => {
+			if (generationRef.current === current) {
+				setState(next);
+			}
+		});
 	}
 
 	async function logout() {

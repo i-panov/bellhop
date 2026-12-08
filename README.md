@@ -182,6 +182,8 @@ sudo systemctl reload caddy
 Все настройки — YAML-файл `/etc/bellhop/config.yaml` (0600, root); истина в
 `internal/config/config.go`. Неизвестный ключ — ошибка запуска: опечатка не
 должна молча игнорироваться. Полный пример — `deploy/config.yaml.example`.
+Переменных окружения `BELLHOP_*` нет — только YAML-файл и флаги; секреты
+в env не кладутся, так как видны в `/proc`.
 
 Обязательны `public_url` и `scripts_dir`.
 

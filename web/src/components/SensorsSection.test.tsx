@@ -98,14 +98,17 @@ describe("SensorsSection", () => {
 		await screen.findByText("eth0");
 		expect(screen.queryByText("lo")).toBeNull();
 
-		fireEvent.click(screen.getByRole("button", { name: "показать loopback" }));
+		fireEvent.click(screen.getByRole("button", { name: "показать петлевые" }));
 
 		expect(screen.getByText("lo")).toBeInTheDocument();
 		expect(
-			screen.getByRole("button", { name: "скрыть loopback" }),
+			screen.getByRole("button", { name: "скрыть петлевые" }),
 		).toHaveAttribute("aria-expanded", "true");
+		expect(
+			screen.getByRole("button", { name: "скрыть петлевые" }),
+		).toHaveAttribute("aria-controls", "sensor-network-list");
 
-		fireEvent.click(screen.getByRole("button", { name: "скрыть loopback" }));
+		fireEvent.click(screen.getByRole("button", { name: "скрыть петлевые" }));
 		expect(screen.queryByText("lo")).toBeNull();
 	});
 

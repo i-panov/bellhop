@@ -10,10 +10,11 @@ import type {
 } from "../api/types";
 import { useSensors } from "../hooks/useSensors";
 import { formatBytes, formatNumber } from "../lib/format";
+import { percentOf, toneAbove } from "../lib/thresholds";
+import { cardClass } from "./Card";
 import { SensorHistoryCard } from "./SensorHistoryCard";
 import type { TileTone } from "./Tile";
 
-const cardClass = "rounded-xl border border-slate-800 bg-slate-900/60 p-4";
 const sectionTitleClass = "text-xs uppercase tracking-wide text-slate-400";
 const emptyClass = "text-sm text-slate-500";
 
@@ -41,28 +42,6 @@ function toneBar(tone: TileTone | undefined): string {
 	return tone === undefined
 		? "bg-emerald-500"
 		: (toneBarClasses.get(tone) ?? "bg-emerald-500");
-}
-
-// Пороги совпадают с плитками обзора: сначала предупреждение, потом опасность.
-function toneAbove(
-	value: number,
-	warn: number,
-	danger: number,
-): TileTone | undefined {
-	if (value > danger) {
-		return "danger";
-	}
-	if (value > warn) {
-		return "warn";
-	}
-	return;
-}
-
-function percentOf(used: number, total: number): number {
-	if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) {
-		return 0;
-	}
-	return Math.min(100, Math.max(0, (used / total) * 100));
 }
 
 function SensorCard({
@@ -129,7 +108,7 @@ function NetworkList({ items }: { items: SensorNet[] }) {
 		: items.filter((item) => item.loopback !== true);
 	return (
 		<div className="space-y-2">
-			<ul className="space-y-1.5">
+			<ul id="sensor-network-list" className="space-y-1.5">
 				{visible.map((item) => (
 					<NetworkRow key={item.iface} item={item} />
 				))}
@@ -138,10 +117,11 @@ function NetworkList({ items }: { items: SensorNet[] }) {
 				<button
 					type="button"
 					aria-expanded={showLoopback}
+					aria-controls="sensor-network-list"
 					onClick={() => setShowLoopback((previous) => !previous)}
 					className="text-xs text-slate-500 hover:text-slate-200"
 				>
-					{showLoopback ? "скрыть loopback" : "показать loopback"}
+					{showLoopback ? "скрыть петлевые" : "показать петлевые"}
 				</button>
 			)}
 		</div>

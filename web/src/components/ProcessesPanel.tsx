@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { type KeyboardEvent, useState } from "react";
 
 import { humanizeError } from "../api/client";
 import { processesApi } from "../api/processes";
@@ -6,10 +6,9 @@ import type { ProcessEntry } from "../api/types";
 import { usePasskey } from "../hooks/usePasskey";
 import { useProcesses } from "../hooks/useProcesses";
 import { formatBytes, formatClock, formatNumber } from "../lib/format";
+import { cardSpacedClass } from "./Card";
 import { ConfirmDialog } from "./ConfirmDialog";
 
-const cardClass =
-	"space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4";
 const primaryButtonClass =
 	"rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-40";
 const secondaryButtonClass =
@@ -89,6 +88,9 @@ function ProcessCard({
 	);
 }
 
+// SortSwitch — взаимоисключающий переключатель сортировки, поэтому
+// радиогруппа, а не табы: табов-панелей здесь нет, меняется один и тот же
+// список. Стрелки гоняют выбор по кругу, Tab уходит из группы целиком.
 function SortSwitch({
 	sort,
 	onChange,
@@ -96,20 +98,39 @@ function SortSwitch({
 	sort: ProcessSort;
 	onChange: (sort: ProcessSort) => void;
 }) {
+	function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+		const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+		const backward = event.key === "ArrowLeft" || event.key === "ArrowUp";
+		if (!forward && !backward) {
+			return;
+		}
+		event.preventDefault();
+		const current = sortOptions.findIndex((option) => option.value === sort);
+		const delta = forward ? 1 : -1;
+		const next =
+			sortOptions[(current + delta + sortOptions.length) % sortOptions.length];
+		onChange(next.value);
+		document.getElementById(`process-sort-${next.value}`)?.focus();
+	}
+
 	return (
 		<div
-			role="tablist"
+			role="radiogroup"
 			aria-label="Сортировка процессов"
+			onKeyDown={handleKeyDown}
 			className="flex w-fit gap-1 rounded-lg bg-slate-950/60 p-1 text-xs"
 		>
 			{sortOptions.map((option) => {
 				const selected = option.value === sort;
 				return (
+					// biome-ignore lint/a11y/useSemanticElements: сегментированный переключатель — кнопки с ролью radio в радиогруппе со стрелками; нативный input сломал бы стилизацию.
 					<button
 						key={option.value}
+						id={`process-sort-${option.value}`}
 						type="button"
-						role="tab"
-						aria-selected={selected}
+						role="radio"
+						aria-checked={selected}
+						tabIndex={selected ? 0 : -1}
 						onClick={() => onChange(option.value)}
 						className={`rounded px-2 py-1 transition-colors ${
 							selected
@@ -175,7 +196,7 @@ export function ProcessesPanel() {
 	}
 
 	return (
-		<section aria-labelledby="processes-title" className={cardClass}>
+		<section aria-labelledby="processes-title" className={cardSpacedClass}>
 			<div className="flex flex-wrap items-start justify-between gap-2">
 				<div>
 					<h2 id="processes-title" className="text-sm font-semibold">

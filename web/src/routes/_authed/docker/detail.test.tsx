@@ -101,6 +101,44 @@ describe("docker container page", () => {
 		expect(log).toHaveTextContent("live-one");
 	});
 
+	it("collapses an overlapping replay with repeated lines without loss or duplicates", async () => {
+		stubFetch((url) => {
+			if (url === "/api/session") {
+				return jsonResponse({ deviceName: "Pixel" });
+			}
+			if (url === "/api/docker/containers") {
+				return jsonResponse([container]);
+			}
+			if (url === logsUrl()) {
+				return textResponse("a\nb\na\nb\na\nb\n");
+			}
+			return jsonResponse({ code: "not_found", message: "not found" }, 404);
+		});
+		await renderAt(`/docker/${containerId}`);
+
+		await screen.findByRole("heading", { name: "nginx" });
+		const log = screen.getByTestId("container-log");
+		await waitFor(() =>
+			expect(log.querySelector("pre")?.textContent).toBe("a\nb\na\nb\na\nb"),
+		);
+		await waitFor(() =>
+			expect(FakeEventSource.require(logsStreamUrl())).toBeDefined(),
+		);
+
+		// Поток повторяет хвост (нахлёст), затем шлёт живое: повтор должен
+		// схлопнуться целиком, без потерь и без дублей.
+		const stream = FakeEventSource.require(logsStreamUrl());
+		act(() => {
+			stream.emit("line", { line: "a" });
+			stream.emit("line", { line: "b" });
+		});
+		expect(log.querySelector("pre")?.textContent).toBe("a\nb\na\nb\na\nb");
+		act(() => {
+			stream.emit("line", { line: "c" });
+		});
+		expect(log.querySelector("pre")?.textContent).toBe("a\nb\na\nb\na\nb\nc");
+	});
+
 	it("stops autoscrolling when Следовать is turned off", async () => {
 		stubFetch((url) => {
 			if (url === "/api/session") {

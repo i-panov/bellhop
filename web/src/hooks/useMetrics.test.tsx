@@ -159,6 +159,62 @@ describe("useMetrics", () => {
 		expect(result.current.series).toEqual([point24h]);
 	});
 
+	it("catches up through refetch on return to 1h and resumes live appends", async () => {
+		vi.stubGlobal("EventSource", FakeEventSource);
+		// История 1h «догоняет» сервер: включает замер, пришедший по SSE, пока
+		// был выбран другой диапазон.
+		const livePoint: Point = { ...point1h, at: live.at, cpu: live.cpu };
+		let persisted = false;
+		const fetchMock = vi.fn((input: RequestInfo | URL) => {
+			const url = requestURL(input);
+			if (url === historyUrl("1h")) {
+				return Promise.resolve(
+					jsonResponse(persisted ? [point1h, livePoint] : [point1h]),
+				);
+			}
+			if (url === historyUrl("24h")) {
+				return Promise.resolve(jsonResponse([point24h]));
+			}
+			if (url === "/api/metrics/now") {
+				return Promise.resolve(jsonResponse(snapshot));
+			}
+			return Promise.reject(new Error(`unexpected request ${url}`));
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const { result } = renderHook(() => useMetrics());
+		await waitFor(() => expect(result.current.series).toEqual([point1h]));
+
+		act(() => result.current.setRange("24h"));
+		await waitFor(() => expect(result.current.series).toEqual([point24h]));
+
+		// Живой замер обновляет latest, но ряд чужого диапазона не трогает.
+		act(() => firstSource().emit("metrics", live));
+		await waitFor(() => expect(result.current.latest).toEqual(live));
+		expect(result.current.series).toEqual([point24h]);
+
+		// Сервер сохранил замер: возврат к 1h догоняет окно через refetch.
+		persisted = true;
+		act(() => result.current.setRange("1h"));
+		await waitFor(() =>
+			expect(result.current.series).toEqual([point1h, livePoint]),
+		);
+		const historyCalls = fetchMock.mock.calls
+			.map(([input]) => requestURL(input))
+			.filter((url) => url.startsWith("/api/metrics/history"));
+		expect(historyCalls).toEqual([
+			historyUrl("1h"),
+			historyUrl("24h"),
+			historyUrl("1h"),
+		]);
+
+		// Фильтрация снова включена с актуальным диапазоном: новые живые точки
+		// дописываются, а не отбрасываются по устаревшему замыканию.
+		act(() => firstSource().emit("metrics", live24h));
+		await waitFor(() => expect(result.current.latest).toEqual(live24h));
+		expect(result.current.series.at(-1)).toMatchObject({ at: live24h.at });
+	});
+
 	it("fetches nothing and opens no stream while the page is hidden", async () => {
 		vi.stubGlobal("EventSource", FakeEventSource);
 		const fetchMock = metricsFetchMock();

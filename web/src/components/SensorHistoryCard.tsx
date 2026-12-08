@@ -4,6 +4,7 @@ import { humanizeError } from "../api/client";
 import { getHistory, getSeriesList, type SensorRange } from "../api/sensors";
 import type { SensorPoint, SensorSmart } from "../api/types";
 import { describeSeries, groupSensorSeries } from "../lib/sensorSeries";
+import { cardSpacedClass } from "./Card";
 import { MetricChart } from "./MetricChart";
 import { RangeSwitch } from "./RangeSwitch";
 
@@ -12,8 +13,6 @@ import { RangeSwitch } from "./RangeSwitch";
 // остаётся читаемой.
 const maxHistoryPoints = 500;
 
-const cardClass =
-	"space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4";
 const selectClass =
 	"w-full rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-1.5 text-sm text-slate-100";
 const mutedClass = "text-sm text-slate-500";
@@ -126,7 +125,7 @@ export function SensorHistoryCard({ smart }: { smart: SensorSmart[] }) {
 	}
 
 	return (
-		<section aria-label="История датчика" className={cardClass}>
+		<section aria-label="История датчика" className={cardSpacedClass}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<h2 className="text-sm font-semibold">История датчика</h2>
 				<RangeSwitch range={range} onChange={setRange} />

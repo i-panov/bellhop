@@ -121,6 +121,42 @@ describe("useSSE", () => {
 		expect(received).toEqual(["xb"]);
 	});
 
+	it("keeps the documented behaviour when event names change for the same url", () => {
+		vi.stubGlobal("EventSource", FakeEventSource);
+		const onLine = vi.fn();
+		const onDone = vi.fn();
+		const initialEvents: Record<string, (data: unknown) => void> = {
+			line: onLine,
+		};
+
+		const { rerender } = renderHook(
+			({ events }: { events: Record<string, (data: unknown) => void> }) =>
+				useSSE<unknown>("/api/stream/run/1", {
+					eventName: "line",
+					events,
+					onMessage: () => undefined,
+				}),
+			{ initialProps: { events: initialEvents } },
+		);
+		const source = firstSource();
+
+		act(() => source.emit("line", { line: "a" }));
+		expect(onLine).toHaveBeenCalledTimes(1);
+
+		// Имена событий постоянны для url: смена набора без смены url/enabled
+		// не пересоздаёт соединение — нужен новый url или enabled-флип.
+		rerender({ events: { done: onDone } });
+		expect(FakeEventSource.instances).toHaveLength(1);
+
+		// Подписки тоже сняты один раз при монтировании: новое имя без
+		// слушателя не доставляется, а старое имя уже некому обработать —
+		// оба молчат предсказуемо, а не падают.
+		act(() => source.emit("done", { status: "ok" }));
+		expect(onDone).not.toHaveBeenCalled();
+		act(() => source.emit("line", { line: "b" }));
+		expect(onLine).toHaveBeenCalledTimes(1);
+	});
+
 	it("closes on offline and reconnects with catch-up on online", () => {
 		vi.stubGlobal("EventSource", FakeEventSource);
 		const onReconnect = vi.fn();

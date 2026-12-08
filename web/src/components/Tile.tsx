@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 
+import { cardClass } from "./Card";
+
 export type TileTone = "ok" | "warn" | "danger";
 
 const toneClasses = new Map<TileTone, string>([
@@ -26,10 +28,7 @@ export function Tile({ label, value, hint, tone, children }: TileProps) {
 			? neutralValueClass
 			: (toneClasses.get(tone) ?? neutralValueClass);
 	return (
-		<section
-			data-tone={tone ?? "neutral"}
-			className="rounded-xl border border-slate-800 bg-slate-900/60 p-4"
-		>
+		<section data-tone={tone ?? "neutral"} className={cardClass}>
 			<h2 className="text-xs uppercase tracking-wide text-slate-400">
 				{label}
 			</h2>

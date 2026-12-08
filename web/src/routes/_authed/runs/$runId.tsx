@@ -104,12 +104,13 @@ function RunView({ runId }: { runId: number }) {
 
 	// Автоскролл только пока пользователь у нижней кромки журнала: иначе
 	// чтение середины вывода постоянно дёргалось бы вниз.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: эффект читает DOM, который меняется вместе с lines; lines — намеренный триггер, а не используемая переменная.
 	useEffect(() => {
 		const element = logRef.current;
 		if (element !== null && atBottomRef.current) {
 			element.scrollTop = element.scrollHeight;
 		}
-	});
+	}, [lines]);
 
 	async function cancel() {
 		setCancelling(true);

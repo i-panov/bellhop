@@ -58,6 +58,14 @@ export function useMetrics(): {
 	const online = useOnline();
 	const requestGeneration = useRef(0);
 
+	// Актуальный диапазон для SSE-колбэка: колбэк читается через ref в useSSE,
+	// но диапазон берём из собственного ref, чтобы фильтрация живых точек не
+	// зависела от свежести замыкания при смене диапазона туда-обратно.
+	const rangeRef = useRef(range);
+	useEffect(() => {
+		rangeRef.current = range;
+	});
+
 	const refetch = useCallback(async () => {
 		// Скрытая вкладка не должна тратить трафик: догоняющий запрос сделает
 		// onReconnect, когда вкладка снова станет видимой.
@@ -116,7 +124,7 @@ export function useMetrics(): {
 		onMessage: (snapshot) => {
 			setLatest(snapshot);
 			setError(null);
-			if (range !== "1h") {
+			if (rangeRef.current !== "1h") {
 				return;
 			}
 			setSeries((prev) => appendLivePoint(prev, pointFromSnapshot(snapshot)));

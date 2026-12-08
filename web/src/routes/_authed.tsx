@@ -18,11 +18,14 @@ export const Route = createFileRoute("/_authed")({
 			await getSession();
 		} catch (error) {
 			if (error instanceof ApiError && error.status === 401) {
+				// Без хэша: в нём может лежать токен пейринга (`#t=…`), а он не
+				// должен уезжать в открытый query-параметр redirect.
+				const { pathname, searchStr } = location;
 				// TanStack Router распознаёт редирект по объекту, а не по Error.
 				// eslint-disable-next-line @typescript-eslint/only-throw-error
 				throw redirect({
 					to: "/login",
-					search: { redirect: location.href },
+					search: { redirect: `${pathname}${searchStr}` },
 				});
 			}
 			throw error instanceof Error

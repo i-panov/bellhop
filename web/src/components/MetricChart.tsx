@@ -1,5 +1,5 @@
 import "uplot/dist/uPlot.min.css";
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef } from "react";
 import uPlot from "uplot";
 
 type MetricChartPoint = {
@@ -93,6 +93,7 @@ export function MetricChart({
 }: MetricChartProps) {
 	const hostRef = useRef<HTMLDivElement>(null);
 	const chartRef = useRef<uPlot | null>(null);
+	const summaryId = useId();
 
 	useEffect(() => {
 		const host = hostRef.current;
@@ -167,13 +168,42 @@ export function MetricChart({
 		chart.setData([timestamps, values]);
 	}, [points]);
 
+	// Текстовая сводка для скринридеров: канвас графика иначе читается
+	// только как «картинка» без значений.
+	let last = 0;
+	let min = Number.POSITIVE_INFINITY;
+	let max = Number.NEGATIVE_INFINITY;
+	let count = 0;
+	for (const point of points) {
+		if (!Number.isFinite(point.value)) {
+			continue;
+		}
+		last = point.value;
+		if (point.value < min) {
+			min = point.value;
+		}
+		if (point.value > max) {
+			max = point.value;
+		}
+		count += 1;
+	}
+	const summary =
+		count === 0
+			? "Нет данных"
+			: `Последнее ${last} ${unit}, минимум ${min} ${unit}, максимум ${max} ${unit}`;
+
 	return (
 		<div
 			ref={hostRef}
 			role="img"
 			aria-label={`График: ${unit}`}
+			aria-describedby={summaryId}
 			data-testid="metric-chart"
 			className="mt-3 w-full"
-		/>
+		>
+			<span id={summaryId} className="sr-only">
+				{summary}
+			</span>
+		</div>
 	);
 }

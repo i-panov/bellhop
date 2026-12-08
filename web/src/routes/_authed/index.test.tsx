@@ -452,12 +452,11 @@ describe("dashboard", () => {
 			within(panel).getByText(".cache/smoke/bellhop serve"),
 		).toBeInTheDocument();
 		expect(within(panel).getByText(updatedAtPattern)).toBeInTheDocument();
-		expect(within(panel).getByRole("tab", { name: "По CPU" })).toHaveAttribute(
-			"aria-selected",
-			"true",
-		);
+		expect(
+			within(panel).getByRole("radio", { name: "По CPU" }),
+		).toHaveAttribute("aria-checked", "true");
 
-		fireEvent.click(within(panel).getByRole("tab", { name: "По памяти" }));
+		fireEvent.click(within(panel).getByRole("radio", { name: "По памяти" }));
 
 		expect(within(panel).getByText("postgres")).toBeInTheDocument();
 		expect(within(panel).getByText(rss512Pattern)).toBeInTheDocument();
@@ -465,8 +464,30 @@ describe("dashboard", () => {
 			within(panel).getByText("postgres -D /var/lib/postgresql"),
 		).toBeInTheDocument();
 		expect(
-			within(panel).getByRole("tab", { name: "По памяти" }),
-		).toHaveAttribute("aria-selected", "true");
+			within(panel).getByRole("radio", { name: "По памяти" }),
+		).toHaveAttribute("aria-checked", "true");
+	});
+
+	it("moves the process sort with arrow keys", async () => {
+		stubFetch(dashboardFetch());
+		await renderAt("/");
+		await screen.findByText("13%");
+
+		fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
+		const panel = screen.getByRole("region", { name: "Процессы" });
+		const group = await within(panel).findByRole("radiogroup", {
+			name: "Сортировка процессов",
+		});
+		expect(
+			within(panel).getByRole("radio", { name: "По CPU" }),
+		).toHaveAttribute("aria-checked", "true");
+
+		fireEvent.keyDown(group, { key: "ArrowRight" });
+
+		const byRam = within(panel).getByRole("radio", { name: "По памяти" });
+		expect(byRam).toHaveAttribute("aria-checked", "true");
+		expect(byRam).toHaveFocus();
+		expect(within(panel).getByText("postgres")).toBeInTheDocument();
 	});
 
 	it("confirms and sends a signal for a killable process", async () => {

@@ -20,7 +20,8 @@ const maxLines = 2000;
 const keepLines = 1500;
 // initialTail — снимок для мгновенного заполнения буфера; поток затем
 // повторяет последние replayOverlapLines строк, и первое событие схлопывает
-// этот нахлёст, чтобы строки не задвоились.
+// этот нахлёст, чтобы строки не задвоились. Значение зеркалит
+// dockerReplayLines в internal/httpapi/docker.go: менять парой.
 const initialTail = 200;
 const replayOverlapLines = 100;
 // returnDelayMs — короткая пауза, чтобы пользователь увидел всплывший статус
@@ -62,6 +63,20 @@ function splitLines(text: string): string[] {
 	return trimmed.split(lineBreak);
 }
 
+// startPositions — все позиции в окне повтора, с которых мог начаться
+// повтор: повтор покрывает до replayOverlapLines строк, поэтому более
+// древние вхождения снимка не рассматриваем.
+function startPositions(anchor: string[], line: string): number[] {
+	const starts: number[] = [];
+	const windowStart = Math.max(0, anchor.length - replayOverlapLines);
+	for (let i = windowStart; i < anchor.length; i += 1) {
+		if (anchor[i] === line) {
+			starts.push(i);
+		}
+	}
+	return starts;
+}
+
 // ContainerLogs держит журнал контейнера: снимок последних строк, затем живой
 // SSE-поток. Следование за потоком можно выключить — новые строки всё равно
 // дописываются, но экран не дёргается вниз.
@@ -78,6 +93,13 @@ function ContainerLogs({
 	const [follow, setFollow] = useState(true);
 	const mountedRef = useRef(true);
 	const mergeRef = useRef(false);
+	// Снимок строк на момент loadTail: повтор потока — суффикс именно его.
+	const anchorRef = useRef<string[]>([]);
+	// Строки, пришедшие после (пере)подключения, но ещё не показанные: ждём
+	// конца повтора, чтобы схлопнуть его целиком, а не первым вхождением.
+	const pendingRef = useRef<string[]>([]);
+	// Позиции-кандидаты в снимке, с которых мог начаться повтор.
+	const startsRef = useRef<number[]>([]);
 	const atBottomRef = useRef(true);
 	const endRef = useRef<HTMLDivElement>(null);
 
@@ -87,8 +109,12 @@ function ContainerLogs({
 			if (!mountedRef.current) {
 				return;
 			}
+			const snapshot = capLines(splitLines(text));
+			anchorRef.current = snapshot;
+			pendingRef.current = [];
+			startsRef.current = [];
 			mergeRef.current = true;
-			setLines(capLines(splitLines(text)));
+			setLines(snapshot);
 			setError(null);
 		} catch (cause) {
 			if (mountedRef.current) {
@@ -112,19 +138,65 @@ function ContainerLogs({
 	}, [loadTail]);
 
 	const appendLine = useCallback((line: string) => {
-		setLines((prev) => {
-			if (mergeRef.current) {
+		if (!mergeRef.current) {
+			setLines((prev) => capLines([...prev, line]));
+			return;
+		}
+		// Режим слияния после (пере)подключения: поток сначала цельным
+		// префиксом повторяет хвост снимка, затем шлёт живое. Одиночный
+		// indexOf на повторяющихся строках находил первое вхождение и терял
+		// данные, поэтому ведём все позиции-кандидаты, с которых мог начаться
+		// повтор, и сверяем входящие с цепочкой снимка, а не с одной строкой.
+		// Первая строка за пределами нахлёста — точно живая (повтор идёт
+		// цельным префиксом): сшиваем префикс снимка до начала повтора со
+		// всеми накопленными строками, слияние завершено. Короткий повтор при
+		// тихом контейнере висит в накоплении до первой живой строки — это
+		// дубли, их и так видно; следующий loadTail при переподключении всё
+		// равно переснимает хвост.
+		const anchor = anchorRef.current;
+		const pending = [...pendingRef.current, line];
+		const at = pending.length - 1;
+		if (at === 0) {
+			const firstStarts = startPositions(anchor, line);
+			if (firstStarts.length === 0) {
+				// Первая строка не из снимка — повтора нет, всё входящее живое.
+				pendingRef.current = [];
 				mergeRef.current = false;
-				const windowStart = Math.max(0, prev.length - replayOverlapLines);
-				// Берём первое вхождение в окно повтора: именно оттуда поток
-				// начинает переотдавать уже показанные строки.
-				const overlap = prev.indexOf(line, windowStart);
-				if (overlap !== -1) {
-					return capLines([...prev.slice(0, overlap), line]);
-				}
+				setLines((prev) => capLines([...prev, ...pending]));
+				return;
 			}
-			return capLines([...prev, line]);
-		});
+			startsRef.current = firstStarts;
+			pendingRef.current = pending;
+			return;
+		}
+		const starts = startsRef.current;
+		const inBounds = starts.filter(
+			(i) => i + at < anchor.length && anchor[i + at] === line,
+		);
+		const beyond = starts.filter((i) => i + at >= anchor.length);
+		if (inBounds.length > 0) {
+			// Нахлёст продолжается: это дубли уже видимых строк, ждём дальше.
+			startsRef.current = [...inBounds, ...beyond];
+			pendingRef.current = pending;
+			return;
+		}
+		// Живая строка завершила повтор: дальше снимка ни одна гипотеза не
+		// заглядывает впустую. Берём самую раннюю из уцелевших позиций
+		// (самый длинный повтор), чтобы не потерять данные; если не уцелело
+		// ничего — самую позднюю из погибших (самый короткий повтор), чтобы
+		// не потерять данные и там. Пустой набор невозможен (гипотезы либо
+		// живы, либо погибли именно на этой строке), но фолбэк страхует от
+		// -Infinity в срезе: тогда повтор не схлопываем, только дописываем.
+		const cut =
+			beyond.length > 0
+				? Math.min(...beyond)
+				: starts.length > 0
+					? Math.max(...starts)
+					: anchor.length;
+		startsRef.current = [];
+		pendingRef.current = [];
+		mergeRef.current = false;
+		setLines(capLines([...anchor.slice(0, cut), ...pending]));
 	}, []);
 
 	useSSE<{ line?: string }>(`/api/stream/docker/${id}/logs`, {
@@ -353,7 +425,6 @@ function DockerContainerPage() {
 						}}
 						disabled={!stoppable || acting || !online}
 						title={online ? undefined : "Нет сети"}
-						aria-disabled={online ? undefined : true}
 						className={`${secondaryButtonClass} text-rose-300 hover:border-rose-500`}
 					>
 						Стоп
@@ -366,7 +437,6 @@ function DockerContainerPage() {
 						}}
 						disabled={!stoppable || acting || !online}
 						title={online ? undefined : "Нет сети"}
-						aria-disabled={online ? undefined : true}
 						className={secondaryButtonClass}
 					>
 						Перезапустить
@@ -381,6 +451,7 @@ function DockerContainerPage() {
 			) : null}
 
 			<ContainerLogs
+				key={container.id}
 				id={container.id}
 				active={activeStates.has(container.state)}
 			/>

@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 
 import type { Point, Run, Snapshot } from "../../api/types";
+import { cardClass } from "../../components/Card";
 import { MetricChart } from "../../components/MetricChart";
 import { ProcessesPanel } from "../../components/ProcessesPanel";
 import { RangeSwitch, rangeLabel } from "../../components/RangeSwitch";
@@ -19,34 +20,13 @@ import {
 	runStatusLabel,
 	runStatusTone,
 } from "../../lib/format";
+import { percentOf, toneAbove } from "../../lib/thresholds";
 
 export const Route = createFileRoute("/_authed/")({
 	component: DashboardPage,
 });
 
-const cardClass = "rounded-xl border border-slate-800 bg-slate-900/60 p-4";
 const skeletonKeys = ["cpu", "ram", "disk", "uptime"];
-
-function percentOf(used: number, total: number): number {
-	if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) {
-		return 0;
-	}
-	return Math.min(100, Math.max(0, (used / total) * 100));
-}
-
-function toneAbove(
-	value: number,
-	warn: number,
-	danger: number,
-): TileTone | undefined {
-	if (value > danger) {
-		return "danger";
-	}
-	if (value > warn) {
-		return "warn";
-	}
-	return;
-}
 
 function toCpuPoint(point: Point): { at: string; value: number } {
 	return { at: point.at, value: point.cpu };

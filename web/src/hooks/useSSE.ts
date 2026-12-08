@@ -335,6 +335,11 @@ export function useSSE<T>(
 			window.removeEventListener("offline", handleOffline);
 			window.removeEventListener("online", handleOnline);
 		};
+		// Имена событий намеренно вне зависимостей: все вызовы статичны, а смена
+		// eventName/extraEvents без смены url/enabled соединение не пересоздаёт
+		// (см. инвариант-тест «keeps the documented behaviour…»). Если наборам
+		// понадобится динамика — добавлять имена в deps с пересозданием
+		// соединения, а не тихой подпиской поверх живого потока.
 	}, [url, enabled, hiddenDebounceMs]);
 
 	return { status };

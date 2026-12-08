@@ -9,10 +9,9 @@ import type {
 } from "../../hooks/useDeviceManagement";
 import { useOnline } from "../../hooks/useOnline";
 import { formatStartedAt } from "../../lib/format";
+import { cardSpacedClass } from "../Card";
 import { ConfirmDialog } from "../ConfirmDialog";
 
-const cardClass =
-	"space-y-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4";
 const secondaryButtonClass =
 	"rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200 hover:border-slate-500 disabled:opacity-40";
 const smallButtonClass =
@@ -192,7 +191,7 @@ export function DevicesSection({
 	management: DeviceManagement;
 }) {
 	return (
-		<section aria-labelledby="settings-devices" className={cardClass}>
+		<section aria-labelledby="settings-devices" className={cardSpacedClass}>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<SectionTitle id="settings-devices">Устройства</SectionTitle>
 				<RevokeOthersButton actions={management.revokeOthers} />
