@@ -323,6 +323,73 @@ describe("script detail", () => {
 		);
 	});
 
+	it("retries the delete after a successful step-up", async () => {
+		let deletePosts = 0;
+		const base = apiFetch([script], runs);
+		stubFetch((url, init) => {
+			if (url === "/api/scripts/42" && init?.method === "DELETE") {
+				deletePosts += 1;
+				if (deletePosts === 1) {
+					return jsonResponse(
+						{ code: "step_up_required", message: "step-up required" },
+						403,
+					);
+				}
+				return new Response(null, { status: 204 });
+			}
+			if (url === "/api/stepup/begin") {
+				return jsonResponse(stepUpBegin);
+			}
+			if (url === "/api/stepup/finish") {
+				return new Response(null, { status: 204 });
+			}
+			return base(url, init);
+		});
+		const router = await renderAt("/scripts/42");
+
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Удалить скрипт" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Удалить" }));
+
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/scripts"),
+		);
+		expect(deletePosts).toBe(2);
+		expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
+	});
+
+	it("shows the passkey hint when delete needs step-up without a passkey", async () => {
+		let deletePosts = 0;
+		const base = apiFetch([script], runs);
+		stubFetch((url, init) => {
+			if (url === "/api/scripts/42" && init?.method === "DELETE") {
+				deletePosts += 1;
+				return jsonResponse(
+					{ code: "step_up_required", message: "step-up required" },
+					403,
+				);
+			}
+			if (url === "/api/stepup/begin") {
+				return jsonResponse({ code: "no_passkey", message: "no passkey" }, 403);
+			}
+			return base(url, init);
+		});
+		const router = await renderAt("/scripts/42");
+
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Удалить скрипт" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Удалить" }));
+
+		expect(await screen.findByText(passkeyHint)).toBeInTheDocument();
+		expect(deletePosts).toBe(1);
+		expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+		expect(router.state.location.pathname).toBe("/scripts/42");
+	});
+
 	it("deletes the script after confirmation", async () => {
 		const fetchMock = stubFetch(apiFetch([script], runs));
 		const router = await renderAt("/scripts/42");

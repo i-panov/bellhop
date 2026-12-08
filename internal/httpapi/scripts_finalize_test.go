@@ -34,7 +34,7 @@ func TestExecuteRunPanickingNotifierPublishesDoneOnce(t *testing.T) {
 	srv, st, broker := newScriptServer(t, &fakeExecutor{})
 	srv.deps.Push = panicPusher{}
 	created, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "NotifyPanic", Kind: scripts.KindPath, Path: "/bin/true",
+		Name: "NotifyPanic", Kind: scripts.KindPath, Path: writeScriptFile(t, srv.deps.Registry.Dir(), "notify.sh"),
 		Enabled: true, Notify: true,
 	})
 	if err != nil {
@@ -77,7 +77,7 @@ func TestExecuteRunPanickingExecutorPublishesSingleFailedDone(t *testing.T) {
 	t.Parallel()
 
 	srv, st, broker := newScriptServer(t, &fakeExecutor{panics: true})
-	script := seedScript(t, st, "PanicEarly")
+	script := seedScript(t, srv, st, "PanicEarly")
 	runID := runScript(t, srv, script.ID)
 	events, unsubscribe := broker.SubscribeTopic(runTopic(runID))
 	t.Cleanup(unsubscribe)

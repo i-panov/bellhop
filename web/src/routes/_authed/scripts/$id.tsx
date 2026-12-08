@@ -9,6 +9,7 @@ import { ScriptForm } from "../../../components/ScriptForm";
 import { ScriptRunButton } from "../../../components/ScriptRunButton";
 import { useOnline } from "../../../hooks/useOnline";
 import { usePasskey } from "../../../hooks/usePasskey";
+import { mapPasskeyProblem } from "../../../lib/confirmDangerous";
 import {
 	formatDuration,
 	formatStartedAt,
@@ -202,10 +203,12 @@ function ScriptDetailPage() {
 		setDeleting(true);
 		setDeleteError(null);
 		try {
-			await scriptsApi.remove(scriptId);
+			// Удаление скрипта защищено step-up так же, как сохранение.
+			await withStepUp(() => scriptsApi.remove(scriptId));
 			await navigate({ to: "/scripts" });
 		} catch (cause) {
-			setDeleteError(humanizeError(cause));
+			const problem = mapPasskeyProblem(cause);
+			setDeleteError(problem === null ? humanizeError(cause) : problem.message);
 		} finally {
 			setDeleting(false);
 		}

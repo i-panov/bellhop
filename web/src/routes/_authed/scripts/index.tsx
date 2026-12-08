@@ -11,6 +11,7 @@ import { ScriptRunButton } from "../../../components/ScriptRunButton";
 import { useLive } from "../../../hooks/useLiveEvents";
 import { useOnline } from "../../../hooks/useOnline";
 import { usePasskey } from "../../../hooks/usePasskey";
+import { mapPasskeyProblem } from "../../../lib/confirmDangerous";
 
 export const Route = createFileRoute("/_authed/scripts/")({
 	component: ScriptsPage,
@@ -219,11 +220,13 @@ function ScriptsPage() {
 		setBusyId(script.id);
 		setDeleteError(null);
 		try {
-			await scriptsApi.remove(script.id);
+			// Удаление скрипта защищено step-up так же, как правка и запуск.
+			await withStepUp(() => scriptsApi.remove(script.id));
 			setDeleting(null);
 			updateItems((items) => items.filter((item) => item.id !== script.id));
 		} catch (cause) {
-			setDeleteError(humanizeError(cause));
+			const problem = mapPasskeyProblem(cause);
+			setDeleteError(problem === null ? humanizeError(cause) : problem.message);
 		} finally {
 			setBusyId(null);
 		}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"bellhop/internal/metrics"
@@ -14,7 +16,7 @@ const (
 	// metricsHistoryPoints — сколько точек отдаётся из кольца в памяти.
 	// Совпадает с числом десятисекундных бакетов часового диапазона.
 	metricsHistoryPoints = 360
-	// defaultHistoryRange — диапазон для неизвестного значения range.
+	// defaultHistoryRange — диапазон при пустом значении range.
 	defaultHistoryRange = "24h"
 	// MetricsEventName — имя SSE-события с замером.
 	MetricsEventName = "metrics"
@@ -55,9 +57,20 @@ func (srv *Server) handleMetricsNow(w http.ResponseWriter, _ *http.Request) {
 	srv.writeJSON(w, http.StatusOK, snap)
 }
 
-// handleMetricsHistory отдаёт историю метрик за выбранный диапазон.
+// handleMetricsHistory отдаёт историю метрик за выбранный диапазон. Пустой
+// range даёт 24h, неизвестный — 400 bad_range, как у сенсоров.
 func (srv *Server) handleMetricsHistory(w http.ResponseWriter, r *http.Request) {
-	rng := historyRangeFor(r.URL.Query().Get("range"))
+	raw := r.URL.Query().Get("range")
+	if raw == "" {
+		raw = defaultHistoryRange
+	}
+	rng, ok := historyRanges[raw]
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_range",
+			"range must be one of "+strings.Join(historyRangeNames(), ", "))
+
+		return
+	}
 	now := time.Now()
 	if rng.res == metrics.Res10s {
 		srv.serveShortHistory(w, r, now)
@@ -67,13 +80,15 @@ func (srv *Server) handleMetricsHistory(w http.ResponseWriter, r *http.Request) 
 	srv.serveRollupHistory(w, r, rng, now)
 }
 
-// historyRangeFor выбирает окно по имени; неизвестное имя даёт 24h.
-func historyRangeFor(name string) historyRange {
-	if rng, ok := historyRanges[name]; ok {
-		return rng
+// historyRangeNames перечисляет имена диапазонов для текста ошибки bad_range.
+func historyRangeNames() []string {
+	names := make([]string, 0, len(historyRanges))
+	for name := range historyRanges {
+		names = append(names, name)
 	}
+	slices.Sort(names)
 
-	return historyRanges[defaultHistoryRange]
+	return names
 }
 
 // serveShortHistory отдаёт часовую историю из десятисекундных агрегатов,

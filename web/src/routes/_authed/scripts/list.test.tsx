@@ -17,6 +17,34 @@ import {
 } from "../../../test/apiHarness";
 import { FakeEventSource } from "../../../test/fakeEventSource";
 
+const webauthn = vi.hoisted(() => ({
+	startRegistration: vi.fn(),
+	startAuthentication: vi.fn(),
+}));
+
+vi.mock("@simplewebauthn/browser", () => webauthn);
+
+const passkeyHint =
+	"Добавьте passkey в настройках — без него опасные скрипты не запускаются";
+
+const stepUpBegin = {
+	challengeId: "challenge-step",
+	publicKey: { challenge: "auth-challenge" },
+};
+
+const stepUpCredential = {
+	id: "cred-auth",
+	rawId: "cred-auth",
+	type: "public-key",
+	response: {
+		clientDataJSON: "data",
+		authenticatorData: "auth-data",
+		signature: "signature",
+		userHandle: null,
+	},
+	clientExtensionResults: {},
+};
+
 const baseScript: Script = {
 	id: 1,
 	name: "Бэкап",
@@ -66,6 +94,8 @@ beforeEach(() => {
 	invalidateSession();
 	FakeEventSource.reset();
 	vi.stubGlobal("EventSource", FakeEventSource);
+	webauthn.startAuthentication.mockReset();
+	webauthn.startAuthentication.mockResolvedValue(stepUpCredential);
 });
 
 afterEach(() => {
@@ -219,6 +249,75 @@ describe("scripts list", () => {
 
 		expect(
 			await screen.findByRole("button", { name: "Запустить" }),
+		).toBeInTheDocument();
+	});
+
+	it("retries the delete after a successful step-up", async () => {
+		let deletePosts = 0;
+		const base = apiFetch([baseScript]);
+		stubFetch((url, init) => {
+			if (url === "/api/scripts/1" && init?.method === "DELETE") {
+				deletePosts += 1;
+				if (deletePosts === 1) {
+					return jsonResponse(
+						{ code: "step_up_required", message: "step-up required" },
+						403,
+					);
+				}
+				return new Response(null, { status: 204 });
+			}
+			if (url === "/api/stepup/begin") {
+				return jsonResponse(stepUpBegin);
+			}
+			if (url === "/api/stepup/finish") {
+				return new Response(null, { status: 204 });
+			}
+			return base(url, init);
+		});
+		await renderAt("/scripts");
+
+		fireEvent.click(await screen.findByRole("button", { name: "Удалить" }));
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Удалить" }));
+
+		await waitFor(() => expect(deletePosts).toBe(2));
+		expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		await waitFor(() =>
+			expect(screen.queryByRole("link", { name: "Бэкап" })).toBeNull(),
+		);
+	});
+
+	it("shows the passkey hint when delete needs step-up without a passkey", async () => {
+		let deletePosts = 0;
+		const base = apiFetch([baseScript]);
+		stubFetch((url, init) => {
+			if (url === "/api/scripts/1" && init?.method === "DELETE") {
+				deletePosts += 1;
+				return jsonResponse(
+					{ code: "step_up_required", message: "step-up required" },
+					403,
+				);
+			}
+			if (url === "/api/stepup/begin") {
+				return jsonResponse({ code: "no_passkey", message: "no passkey" }, 403);
+			}
+			return base(url, init);
+		});
+		await renderAt("/scripts");
+
+		fireEvent.click(await screen.findByRole("button", { name: "Удалить" }));
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(within(dialog).getByRole("button", { name: "Удалить" }));
+
+		expect(await screen.findByText(passkeyHint)).toBeInTheDocument();
+		expect(deletePosts).toBe(1);
+		expect(webauthn.startAuthentication).not.toHaveBeenCalled();
+		// Фон недоступен для запросов, пока диалог открыт (aria-hidden):
+		// закрываем его и проверяем, что скрипт остался в списке.
+		fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
+		expect(
+			await screen.findByRole("link", { name: "Бэкап" }),
 		).toBeInTheDocument();
 	});
 

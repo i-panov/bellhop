@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"bellhop/internal/dockerx"
 	"bellhop/internal/errs"
@@ -89,6 +90,11 @@ func (srv *Server) handleDockerAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
+	if strings.TrimSpace(id) == "" {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "container id must not be empty")
+
+		return
+	}
 	if err := srv.deps.Docker.Action(r.Context(), id, action); err != nil {
 		srv.deps.Logger.Warn("docker action", "container", id, "action", action, "error", err)
 		srv.writeError(w, http.StatusBadGateway, dockerActionCode, "docker action failed")
@@ -104,7 +110,17 @@ func (srv *Server) handleDockerLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	tail := parseDockerTail(r.URL.Query().Get("tail"))
+	if strings.TrimSpace(id) == "" {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "container id must not be empty")
+
+		return
+	}
+	tail, ok := parseDockerTail(r.URL.Query().Get("tail"))
+	if !ok {
+		srv.writeError(w, http.StatusBadRequest, "bad_limit", "tail must be a number")
+
+		return
+	}
 	reader, err := srv.dockerLogSnapshot(r.Context(), id, tail)
 	if err != nil {
 		srv.writeDockerLogError(w, id, err)
@@ -129,6 +145,11 @@ func (srv *Server) handleDockerLogsStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 	id := r.PathValue("id")
+	if strings.TrimSpace(id) == "" {
+		srv.writeError(w, http.StatusBadRequest, "bad_id", "container id must not be empty")
+
+		return
+	}
 	reader, err := srv.deps.Docker.Logs(r.Context(), id, dockerReplayLines)
 	if err != nil {
 		srv.writeDockerLogError(w, id, err)
@@ -192,15 +213,16 @@ func (srv *Server) writeDockerLogError(w http.ResponseWriter, id string, err err
 	srv.writeError(w, http.StatusBadGateway, dockerLogsCode, "docker logs failed")
 }
 
-// parseDockerTail разбирает tail и зажимает его в диапазон 1..2000.
-func parseDockerTail(raw string) int {
+// parseDockerTail разбирает tail: пустой даёт значение по умолчанию, мусор —
+// ошибку (400 bad_limit по контракту), число зажимается в 1..2000.
+func parseDockerTail(raw string) (int, bool) {
 	if raw == "" {
-		return defaultDockerLogTail
+		return defaultDockerLogTail, true
 	}
 	tail, err := strconv.Atoi(raw)
 	if err != nil {
-		return defaultDockerLogTail
+		return 0, false
 	}
 
-	return min(max(tail, minDockerLogTail), maxDockerLogTail)
+	return min(max(tail, minDockerLogTail), maxDockerLogTail), true
 }

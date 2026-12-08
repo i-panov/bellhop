@@ -141,6 +141,22 @@ describe("run page", () => {
 		await waitFor(() => expect(metaCalls()).toBe(before + 1));
 	});
 
+	it("shows a back link for an invalid run id", async () => {
+		stubFetch((url) => {
+			if (url === "/api/session") {
+				return jsonResponse({ deviceName: "Pixel" });
+			}
+			return jsonResponse({ code: "not_found", message: "not found" }, 404);
+		});
+		await renderAt("/runs/abc");
+
+		expect(await screen.findByText("Запуск не найден.")).toBeInTheDocument();
+		expect(screen.getByRole("link", { name: "← Все скрипты" })).toHaveAttribute(
+			"href",
+			"/scripts",
+		);
+	});
+
 	it("cancels a running script", async () => {
 		let canceled = false;
 		stubFetch((url, init) => {

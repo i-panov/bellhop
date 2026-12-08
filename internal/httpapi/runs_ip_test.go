@@ -13,7 +13,7 @@ func TestRunsResponsesOmitIP(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
-	script := seedScript(t, st, "NoIP")
+	script := seedScript(t, srv, st, "NoIP")
 	runID := runScript(t, srv, script.ID)
 	waitRunTerminal(t, st, runID)
 	waitRunFree(t, srv, script.ID)

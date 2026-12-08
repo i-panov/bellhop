@@ -289,7 +289,7 @@ function DashboardPage() {
 			{error === null ? null : (
 				<div className="space-y-2 rounded-xl border border-slate-800 p-3">
 					<p role="alert" className="text-sm text-rose-400">
-						{error}
+						{offline ? "Нет сети — проверьте подключение" : error}
 					</p>
 					<button
 						type="button"

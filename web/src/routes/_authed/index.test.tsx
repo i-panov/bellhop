@@ -582,6 +582,24 @@ describe("dashboard", () => {
 		expect(screen.getByRole("button", { name: "Обновить" })).not.toBeDisabled();
 	});
 
+	it("shows the offline message instead of the metrics error when offline", async () => {
+		setOnline(false);
+		stubFetch(
+			dashboardFetch({
+				latest: jsonResponse({ code: "internal", message: "boom" }, 500),
+			}),
+		);
+		await renderAt("/");
+
+		expect(
+			await screen.findByText("Нет сети — проверьте подключение"),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByText("Что-то пошло не так, попробуйте позже"),
+		).not.toBeInTheDocument();
+		act(() => setOnline(true));
+	});
+
 	it("shows an error with retry instead of an endless waiting skeleton", async () => {
 		stubFetch(
 			dashboardFetch({

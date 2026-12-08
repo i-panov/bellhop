@@ -259,7 +259,6 @@ func TestDockerLogsTailClamped(t *testing.T) {
 		{query: "?tail=0", want: 1},
 		{query: "?tail=-5", want: 1},
 		{query: "?tail=99999", want: 2000},
-		{query: "?tail=abc", want: 200},
 	}
 	for _, test := range tests {
 		t.Run(test.query, func(t *testing.T) {
@@ -378,5 +377,58 @@ func expectDockerError(t *testing.T, rec *httptest.ResponseRecorder, status int,
 	}
 	if got := decodeJSON[errorCode](t, rec).Code; got != code {
 		t.Errorf("code = %q, want %q", got, code)
+	}
+}
+
+// TestDockerLogsRejectsBadTail проверяет 400 bad_limit на мусор в tail:
+// молча отдавать 200 с дефолтом нельзя, демон не вызывается.
+func TestDockerLogsRejectsBadTail(t *testing.T) {
+	t.Parallel()
+
+	for _, query := range []string{"?tail=abc", "?tail=1.5", "?tail=ten"} {
+		t.Run(query, func(t *testing.T) {
+			t.Parallel()
+
+			api := &fakeDocker{available: true}
+			rec := dockerRequest(t, newDockerHandler(t, api),
+				http.MethodGet, "/api/docker/containers/abc/logs"+query)
+			expectDockerError(t, rec, http.StatusBadRequest, "bad_limit")
+			if api.logsCalls != 0 {
+				t.Errorf("daemon was called %d times, want no call", api.logsCalls)
+			}
+		})
+	}
+}
+
+// TestDockerActionRejectsBlankID проверяет 400 bad_id на пустой/пробельный id
+// до обращения к демону.
+func TestDockerActionRejectsBlankID(t *testing.T) {
+	t.Parallel()
+
+	api := &fakeDocker{available: true}
+	rec := dockerRequest(t, newDockerHandler(t, api), http.MethodPost, "/api/docker/containers/%20/start")
+	expectDockerError(t, rec, http.StatusBadRequest, "bad_id")
+	if api.actionID != "" {
+		t.Errorf("daemon was called for %q, want no call", api.actionID)
+	}
+}
+
+// TestDockerLogsRejectBlankID проверяет 400 bad_id на пробельный id в обеих
+// ручках логов, как в actions, без обращения к демону.
+func TestDockerLogsRejectBlankID(t *testing.T) {
+	t.Parallel()
+
+	routes := []string{"/api/docker/containers/%20/logs", "/api/stream/docker/%20/logs"}
+	for _, path := range routes {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
+			api := &fakeDocker{available: true}
+			rec := dockerRequest(t, newDockerHandler(t, api), http.MethodGet, path)
+			expectDockerError(t, rec, http.StatusBadRequest, "bad_id")
+			if api.logsCalls != 0 {
+				t.Errorf("daemon was called %d times, want no call", api.logsCalls)
+			}
+		})
 	}
 }

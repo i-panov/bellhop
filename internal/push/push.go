@@ -174,8 +174,9 @@ func (s *Service) Notify(ctx context.Context, p Payload) error {
 	return nil
 }
 
-// NotifyAsync ставит рассылку в горутину: завершение скрипта не должно ждать
-// push-сервисы. Контекст рассылки ограничен notifyTimeout.
+// NotifyAsync рассылает уведомление в отдельной горутине и возвращается
+// сразу: завершение скрипта не ждёт push-сервисы. Контекст рассылки
+// ограничен notifyTimeout.
 func (s *Service) NotifyAsync(p Payload) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), notifyTimeout)

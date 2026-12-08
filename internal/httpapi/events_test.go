@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -163,7 +164,7 @@ func TestActiveRunsReflectsRunningRun(t *testing.T) {
 
 	gate := make(chan struct{})
 	srv, st, _ := newScriptServer(t, &fakeExecutor{gate: gate})
-	script := seedScript(t, st, "Бэкап")
+	script := seedScript(t, srv, st, "Бэкап")
 	events := subscribeLive(t, srv)
 
 	runID := runScript(t, srv, script.ID)
@@ -208,7 +209,7 @@ func TestActiveRunsEmptyAfterCancel(t *testing.T) {
 
 	gate := make(chan struct{})
 	srv, st, _ := newScriptServer(t, &fakeExecutor{gate: gate})
-	script := seedScript(t, st, "Бэкап")
+	script := seedScript(t, srv, st, "Бэкап")
 	events := subscribeLive(t, srv)
 
 	runID := runScript(t, srv, script.ID)
@@ -240,7 +241,7 @@ func TestRunPanicPublishesFinishedEvent(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{panics: true})
-	script := seedScript(t, st, "Паника")
+	script := seedScript(t, srv, st, "Паника")
 	events := subscribeLive(t, srv)
 
 	runID := runScript(t, srv, script.ID)
@@ -396,10 +397,16 @@ func TestEventsCarryNoSecrets(t *testing.T) {
 
 	const (
 		secretOutput = "TOPSECRET-OUTPUT"
-		secretPath   = "/srv/TOPSECRET-PATH/backup.sh"
 		secretUA     = "SecretAgent/1.0"
 		secretIP     = "203.0.113.9"
 	)
+	registryDir := t.TempDir()
+	// Путь скрипта — тоже секрет: реальный исполняемый файл в папке реестра,
+	// иначе повторная проверка Validate перед запуском даст 422.
+	secretPath := filepath.Join(registryDir, "TOPSECRET-PATH-backup.sh")
+	if err := os.WriteFile(secretPath, []byte("#!/bin/sh\ntrue\n"), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
 	st := storetest.Open(t, filepath.Join(t.TempDir(), "events.db"))
 	mgr := auth.NewManager(st, config.Config{
 		PairTTL:    10 * time.Minute,
@@ -414,7 +421,7 @@ func TestEventsCarryNoSecrets(t *testing.T) {
 		Auth:     mgr,
 		Passkeys: mgr,
 		Store:    st,
-		Registry: scripts.NewRegistry(t.TempDir()),
+		Registry: scripts.NewRegistry(registryDir),
 		Runner: scripts.NewRunner(
 			&fakeExecutor{output: []string{secretOutput}},
 			scripts.Config{LogDir: t.TempDir()},

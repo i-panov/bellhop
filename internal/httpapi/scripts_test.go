@@ -151,14 +151,16 @@ func writeScriptFile(t *testing.T, dir, name string) string {
 	return path
 }
 
-// seedScript сохраняет включённый файловый скрипт и возвращает запись.
-func seedScript(t *testing.T, st *store.Store, name string) scripts.Script {
+// seedScript сохраняет включённый файловый скрипт с реальным исполняемым
+// файлом в папке реестра и возвращает запись: запуск проходит повторную
+// проверку Validate.
+func seedScript(t *testing.T, srv *Server, st *store.Store, name string) scripts.Script {
 	t.Helper()
 
 	created, err := st.CreateScript(t.Context(), &scripts.Script{
 		Name:    name,
 		Kind:    scripts.KindPath,
-		Path:    "/home/ilya/scripts/" + name + ".sh",
+		Path:    writeScriptFile(t, srv.deps.Registry.Dir(), name+".sh"),
 		Enabled: true,
 	})
 	if err != nil {
@@ -365,12 +367,75 @@ func TestScriptCreateValidates(t *testing.T) {
 	}
 }
 
+// TestScriptRunRevalidatesFile проверяет TOCTOU-защиту запуска: файл,
+// ставший неисполняемым после сохранения, и симлинк с подменённой целью
+// дают 422 invalid_script без старта процесса и активной записи.
+func TestScriptRunRevalidatesFile(t *testing.T) {
+	t.Parallel()
+
+	t.Run("revoked exec bit", func(t *testing.T) {
+		t.Parallel()
+
+		srv, st, _, scriptsDir := newScriptServerWithDir(t, &fakeExecutor{}, scripts.Config{})
+		script := createScriptRecord(t, st, scriptsDir, "Toctou", false)
+		if err := os.Chmod(script.Path, 0o644); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+
+		assertRunInvalid(t, srv, script.ID)
+	})
+
+	t.Run("swapped symlink target", func(t *testing.T) {
+		t.Parallel()
+
+		srv, st, _, scriptsDir := newScriptServerWithDir(t, &fakeExecutor{}, scripts.Config{})
+		outside := writeScriptFile(t, t.TempDir(), "target.sh")
+		link := filepath.Join(scriptsDir, "linked.sh")
+		if err := os.Symlink(outside, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		created, err := st.CreateScript(t.Context(), &scripts.Script{
+			Name: "Linked", Kind: scripts.KindPath, Path: link, Enabled: true,
+		})
+		if err != nil {
+			t.Fatalf("create script: %v", err)
+		}
+		// Подмена цели: тот же путь линка теперь ведёт на неисполняемый файл.
+		if err := os.Remove(outside); err != nil {
+			t.Fatalf("remove target: %v", err)
+		}
+		if err := os.WriteFile(outside, []byte("true\n"), 0o644); err != nil {
+			t.Fatalf("write plain target: %v", err)
+		}
+
+		assertRunInvalid(t, srv, created.ID)
+	})
+}
+
+// assertRunInvalid проверяет, что запуск даёт 422 invalid_script без
+// активного запуска.
+func assertRunInvalid(t *testing.T, srv *Server, scriptID int64) {
+	t.Helper()
+
+	rec := doScriptRequest(t, srv.Handler(), http.MethodPost,
+		"/api/scripts/"+strconv.FormatInt(scriptID, 10)+"/run", "")
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("run status = %d, want 422: %s", rec.Code, rec.Body)
+	}
+	if got := decodeScriptBody[errorBody](t, rec).Code; got != "invalid_script" {
+		t.Fatalf("code = %q, want invalid_script", got)
+	}
+	if _, raw := activeRunsBody(t, srv); raw != "[]" {
+		t.Errorf("active runs = %s, want empty after rejected start", raw)
+	}
+}
+
 func TestScriptRunPublishesDone(t *testing.T) {
 	t.Parallel()
 
 	gate := make(chan struct{})
 	srv, st, broker := newScriptServer(t, &fakeExecutor{output: []string{"hello"}, gate: gate})
-	script := seedScript(t, st, "Run")
+	script := seedScript(t, srv, st, "Run")
 
 	runID := runScript(t, srv, script.ID)
 	events, unsubscribe := broker.SubscribeTopic(runTopic(runID))
@@ -409,7 +474,7 @@ func TestScriptRunAlreadyRunningAndCancel(t *testing.T) {
 	gate := make(chan struct{})
 	t.Cleanup(func() { close(gate) })
 	srv, st, _ := newScriptServer(t, &fakeExecutor{gate: gate})
-	script := seedScript(t, st, "Long")
+	script := seedScript(t, srv, st, "Long")
 	handler := srv.Handler()
 
 	runID := runScript(t, srv, script.ID)
@@ -448,8 +513,8 @@ func TestScriptRunTooManyRuns(t *testing.T) {
 	gate := make(chan struct{})
 	t.Cleanup(func() { close(gate) })
 	srv, st, _ := newScriptServerWith(t, &fakeExecutor{gate: gate}, scripts.Config{MaxConcurrent: 1})
-	first := seedScript(t, st, "First")
-	second := seedScript(t, st, "Second")
+	first := seedScript(t, srv, st, "First")
+	second := seedScript(t, srv, st, "Second")
 	handler := srv.Handler()
 
 	runID := runScript(t, srv, first.ID)
@@ -475,8 +540,8 @@ func TestRunsListFiltersAndClampsLimit(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
-	script := seedScript(t, st, "List")
-	other := seedScript(t, st, "Other")
+	script := seedScript(t, srv, st, "List")
+	other := seedScript(t, srv, st, "Other")
 
 	first := runScript(t, srv, script.ID)
 	waitRunTerminal(t, st, first)
@@ -528,7 +593,7 @@ func TestRunLogDownload(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{output: []string{"alpha", "beta"}})
-	script := seedScript(t, st, "Log")
+	script := seedScript(t, srv, st, "Log")
 	runID := runScript(t, srv, script.ID)
 	waitRunTerminal(t, st, runID)
 
@@ -584,7 +649,7 @@ func TestRunLogRespectsLogMax(t *testing.T) {
 
 	const logMax = 1024
 	srv, st, _ := newScriptServerWith(t, &fakeExecutor{}, scripts.Config{LogMax: logMax})
-	script := seedScript(t, st, "BigLog")
+	script := seedScript(t, srv, st, "BigLog")
 	handler := srv.Handler()
 
 	const marker = "--- log truncated ---\n"
@@ -637,7 +702,7 @@ func TestRunLogRejectsSymlink(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
-	script := seedScript(t, st, "LinkLog")
+	script := seedScript(t, srv, st, "LinkLog")
 	handler := srv.Handler()
 
 	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
@@ -680,7 +745,7 @@ func TestRunStreamReplaysFinishedLog(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{output: []string{"first", "second", "third"}})
-	script := seedScript(t, st, "Replay")
+	script := seedScript(t, srv, st, "Replay")
 	runID := runScript(t, srv, script.ID)
 	waitRunTerminal(t, st, runID)
 
@@ -764,7 +829,7 @@ func TestScriptRunTruncatesLongUserAgent(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
-	script := seedScript(t, st, "LongUA")
+	script := seedScript(t, srv, st, "LongUA")
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
 		"/api/scripts/"+strconv.FormatInt(script.ID, 10)+"/run", nil)
@@ -793,7 +858,7 @@ func TestScriptRunDisabled(t *testing.T) {
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
 	created, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "Off", Kind: scripts.KindPath, Path: "/home/ilya/scripts/off.sh", Enabled: false,
+		Name: "Off", Kind: scripts.KindPath, Path: writeScriptFile(t, srv.deps.Registry.Dir(), "off.sh"), Enabled: false,
 	})
 	if err != nil {
 		t.Fatalf("create script: %v", err)
@@ -868,7 +933,7 @@ func TestRunCancelNotActive(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
-	script := seedScript(t, st, "Stale")
+	script := seedScript(t, srv, st, "Stale")
 	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
 	if err != nil {
 		t.Fatalf("start run: %v", err)
@@ -890,7 +955,7 @@ func TestScriptDeleteWhileRunning(t *testing.T) {
 	gate := make(chan struct{})
 	t.Cleanup(func() { close(gate) })
 	srv, st, _ := newScriptServerWith(t, &fakeExecutor{gate: gate}, scripts.Config{})
-	script := seedScript(t, st, "Busy")
+	script := seedScript(t, srv, st, "Busy")
 	handler := srv.Handler()
 	runID := runScript(t, srv, script.ID)
 	scriptPath := "/api/scripts/" + strconv.FormatInt(script.ID, 10)
@@ -929,7 +994,7 @@ func TestRunLogRejectsOutsidePath(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
-	script := seedScript(t, st, "Outside")
+	script := seedScript(t, srv, st, "Outside")
 	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
 	if err != nil {
 		t.Fatalf("start run: %v", err)
@@ -963,7 +1028,7 @@ func TestRunStreamUntrackedRunningSendsFailed(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
-	script := seedScript(t, st, "Lost")
+	script := seedScript(t, srv, st, "Lost")
 	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
 	if err != nil {
 		t.Fatalf("start run: %v", err)
@@ -1007,7 +1072,7 @@ func TestStreamRunSynthesizesDoneFromStore(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
-	script := seedScript(t, st, "Synthetic")
+	script := seedScript(t, srv, st, "Synthetic")
 	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
 	if err != nil {
 		t.Fatalf("start run: %v", err)
@@ -1044,7 +1109,7 @@ func TestScriptRunPanics(t *testing.T) {
 
 	gate := make(chan struct{})
 	srv, st, broker := newScriptServerWith(t, &fakeExecutor{gate: gate, panics: true}, scripts.Config{})
-	script := seedScript(t, st, "Panic")
+	script := seedScript(t, srv, st, "Panic")
 	runID := runScript(t, srv, script.ID)
 	events, unsubscribe := broker.SubscribeTopic(runTopic(runID))
 	t.Cleanup(unsubscribe)
@@ -1082,7 +1147,7 @@ func TestRunCancelPending(t *testing.T) {
 
 	srv, st, _ := newScriptServerWith(t, &fakeExecutor{gate: gate, ignoreKill: true}, scripts.Config{})
 	srv.cancelWait = 20 * time.Millisecond
-	script := seedScript(t, st, "Stubborn")
+	script := seedScript(t, srv, st, "Stubborn")
 	runID := runScript(t, srv, script.ID)
 
 	rec := doScriptRequest(t, srv.Handler(), http.MethodPost,
@@ -1106,7 +1171,7 @@ func TestRunFinishAfterScriptDeleted(t *testing.T) {
 
 	gate := make(chan struct{})
 	srv, st, broker := newScriptServerWith(t, &fakeExecutor{gate: gate}, scripts.Config{})
-	script := seedScript(t, st, "Vanishing")
+	script := seedScript(t, srv, st, "Vanishing")
 	runID := runScript(t, srv, script.ID)
 	events, unsubscribe := broker.SubscribeTopic(runTopic(runID))
 	t.Cleanup(unsubscribe)
@@ -1138,7 +1203,7 @@ func TestWaitRunsWaitsForRuns(t *testing.T) {
 	gate := make(chan struct{})
 	t.Cleanup(func() { close(gate) })
 	srv, st, _ := newScriptServerWith(t, &fakeExecutor{gate: gate}, scripts.Config{})
-	script := seedScript(t, st, "Drain")
+	script := seedScript(t, srv, st, "Drain")
 	runID := runScript(t, srv, script.ID)
 
 	srv.CancelRuns(t.Context())
@@ -1208,7 +1273,7 @@ func TestScriptDeleteRacesStart(t *testing.T) {
 	for i := range 50 {
 		gate := make(chan struct{})
 		srv, st, _ := newScriptServer(t, &fakeExecutor{gate: gate})
-		script := seedScript(t, st, "RaceDelete")
+		script := seedScript(t, srv, st, "RaceDelete")
 		handler := srv.Handler()
 		scriptPath := "/api/scripts/" + strconv.FormatInt(script.ID, 10)
 
@@ -1256,7 +1321,7 @@ func TestFinishedRunPrunesHistory(t *testing.T) {
 	pruned := make(chan struct{}, 1)
 	srv.deps.RunPruner = func(context.Context) { pruned <- struct{}{} }
 	srv.pruneEvery = 1
-	script := seedScript(t, st, "Prune")
+	script := seedScript(t, srv, st, "Prune")
 	runID := runScript(t, srv, script.ID)
 	waitRunTerminal(t, st, runID)
 
@@ -1273,7 +1338,7 @@ func TestStartRunAfterCancelRuns(t *testing.T) {
 	t.Parallel()
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
-	script := seedScript(t, st, "NoNewAfterStop")
+	script := seedScript(t, srv, st, "NoNewAfterStop")
 
 	srv.CancelRuns(t.Context())
 

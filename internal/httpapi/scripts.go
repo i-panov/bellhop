@@ -244,7 +244,16 @@ func (srv *Server) handleScriptRun(w http.ResponseWriter, r *http.Request) {
 	if script.Dangerous && !srv.requireStepUp(w, r) {
 		return
 	}
-	srv.startRun(w, r, script)
+	// Повторная проверка перед стартом закрывает TOCTOU между сохранением и
+	// запуском: подмена файла или цели симлинка даёт 422 invalid_script,
+	// процесс не стартует.
+	normalized, err := srv.deps.Registry.Validate(script)
+	if err != nil {
+		srv.writeError(w, http.StatusUnprocessableEntity, "invalid_script", err.Error())
+
+		return
+	}
+	srv.startRun(w, r, normalized)
 }
 
 // startRun занимает слот запуска, отвечает 202 и уходит в горутину. Проверки

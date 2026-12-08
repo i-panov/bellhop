@@ -341,7 +341,7 @@ func TestRegistryListFiles(t *testing.T) {
 	for _, file := range list.Files {
 		names = append(names, file.Name)
 	}
-	want := []string{"a.sh", "b.sh", "linked.sh"}
+	want := []string{".hidden.sh", "a.sh", "b.sh", "linked.sh"}
 	if len(names) != len(want) {
 		t.Fatalf("files = %v, want %v", names, want)
 	}
@@ -350,7 +350,7 @@ func TestRegistryListFiles(t *testing.T) {
 			t.Errorf("files[%d] = %q, want %q", index, names[index], name)
 		}
 	}
-	if list.Files[2].Target != outside {
-		t.Errorf("symlink target = %q, want %q", list.Files[2].Target, outside)
+	if list.Files[3].Target != outside {
+		t.Errorf("symlink target = %q, want %q", list.Files[3].Target, outside)
 	}
 }

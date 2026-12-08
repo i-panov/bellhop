@@ -430,7 +430,7 @@ func runServe(ctx context.Context, cfg config.Config, configPath string) error {
 			return runCtx
 		},
 	}
-	logger.Info(fmt.Sprintf("bellhop %s listening on %s; pair with: bellhop pair", version.Info(), cfg.Listen))
+	logger.Info("bellhop listening; pair with: bellhop pair", "version", version.Info(), "addr", cfg.Listen)
 
 	serveErr := make(chan error, 1)
 	go func() {

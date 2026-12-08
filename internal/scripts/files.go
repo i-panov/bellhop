@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -40,9 +39,6 @@ func (r *Registry) ListFiles() (FileList, error) {
 	files := make([]File, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, ".") {
-			continue
-		}
 
 		path := filepath.Join(r.dir, name)
 		info, err := os.Stat(path) // следует по симлинку

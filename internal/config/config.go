@@ -369,7 +369,7 @@ func (cfg *Config) validatePublicURL() error {
 	if parsed.Scheme != "https" {
 		if parsed.Scheme != "http" || !isLoopbackHost(parsed.Hostname()) {
 			return fmt.Errorf("%w: public_url must use https, got %q "+
-				"(http is allowed only for loopback hosts: localhost, 127.0.0.1, ::1)",
+				"(http is allowed only for loopback hosts: localhost, 127.0.0.0/8, ::1)",
 				errs.ErrInvalid, parsed.Scheme)
 		}
 		cfg.LocalMode = true
@@ -558,13 +558,23 @@ func validHostnameLabel(label string) bool {
 
 // isLoopbackHost сообщает, что хост публичного адреса указывает на эту же
 // машину: только для них http разрешён (локальный режим демонстрации).
+// Покрываются localhost, весь 127.0.0.0/8, ::1 и mapped ::ffff:127.0.0.1.
 func isLoopbackHost(host string) bool {
-	switch strings.ToLower(host) {
-	case "localhost", "127.0.0.1", "::1":
+	if strings.EqualFold(host, "localhost") {
 		return true
-	default:
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
 		return false
 	}
+	if ip.IsLoopback() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.IsLoopback()
+	}
+
+	return false
 }
 
 func requireAbs(key, value string) error {

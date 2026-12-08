@@ -361,13 +361,8 @@ func TestDangerousRunRequiresStepUp(t *testing.T) {
 	t.Parallel()
 
 	passkeys := &stubPasskeys{challengeID: "challenge-1", stepUpErr: auth.ErrStepUpRequired}
-	srv, st := newPasskeyServer(t, passkeys)
-	created, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "Danger", Kind: scripts.KindPath, Path: "/bin/true", Enabled: true, Dangerous: true,
-	})
-	if err != nil {
-		t.Fatalf("create script: %v", err)
-	}
+	srv, st, scriptsDir := newPasskeyServerWithDir(t, passkeys)
+	created := createScriptRecord(t, st, scriptsDir, "Danger.sh", true)
 	path := "/api/scripts/" + strconv.FormatInt(created.ID, 10) + "/run"
 
 	denied := doPasskeyRequest(t, srv.Handler(), http.MethodPost, path, "")

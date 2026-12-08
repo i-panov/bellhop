@@ -18,11 +18,24 @@ export const Route = createFileRoute("/_authed/runs/$runId")({
 	component: RunPage,
 });
 
+function BackLink() {
+	return (
+		<Link to="/scripts" className="text-sm text-slate-400 hover:text-slate-200">
+			← Все скрипты
+		</Link>
+	);
+}
+
 function RunPage() {
 	const { runId } = Route.useParams();
 	const id = Number(runId);
 	if (!Number.isInteger(id) || id <= 0) {
-		return <p className="text-sm text-slate-400">Запуск не найден.</p>;
+		return (
+			<div className="space-y-3">
+				<BackLink />
+				<p className="text-sm text-slate-400">Запуск не найден.</p>
+			</div>
+		);
 	}
 	return <RunView key={id} runId={id} />;
 }

@@ -149,6 +149,7 @@ func TestMetricsHistoryRangesFromStore(t *testing.T) {
 		{name: "month", query: "?range=30d", res: metrics.Res10m, bucket: 7200, window: 30 * 24 * time.Hour},
 		{name: "year", query: "?range=365d", res: metrics.Res1h, bucket: 86400, window: 365 * 24 * time.Hour},
 		{name: "default is a day", query: "", res: metrics.Res1m, bucket: 300, window: 24 * time.Hour},
+		{name: "empty range value", query: "?range=", res: metrics.Res1m, bucket: 300, window: 24 * time.Hour},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -454,5 +455,29 @@ func TestMetricsRingConcurrentReads(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return after context cancel")
+	}
+}
+
+// TestMetricsHistoryRejectsBadRange проверяет 400 bad_range на неизвестный
+// диапазон, как у сенсоров: молча отдавать 24h нельзя.
+func TestMetricsHistoryRejectsBadRange(t *testing.T) {
+	t.Parallel()
+
+	history := &fakeHistory{}
+	srv := newRollupServer(t, history)
+	rec := metricsGet(t, srv, "/api/metrics/history?range=42y")
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	var body errorBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if body.Code != "bad_range" {
+		t.Errorf("code = %q, want bad_range", body.Code)
+	}
+	if history.res != 0 {
+		t.Errorf("store was queried (res = %d), want no store call", history.res)
 	}
 }

@@ -109,6 +109,9 @@ func (srv *Server) handleProcessSignal(w http.ResponseWriter, r *http.Request, s
 	ctx, cancel := context.WithTimeout(r.Context(), procTimeout)
 	defer cancel()
 
+	// Сигнал самой панели — осознанный authenticated self-DoS: ручка требует
+	// сессию и passkey (requireStepUp выше), а сигнал уходит с задержкой
+	// 300 мс, чтобы ответ 202 успел дойти до браузера до обрыва соединения.
 	if pid == os.Getpid() {
 		srv.writeJSON(w, http.StatusAccepted, map[string]string{"status": "signal scheduled"})
 		if flusher, ok := w.(http.Flusher); ok {
