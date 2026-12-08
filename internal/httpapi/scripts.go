@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"bellhop/internal/errs"
@@ -32,11 +33,12 @@ const (
 	defaultCancelWait = 5 * time.Second
 	// replayLineLimit — сколько строк лога отдаётся при повторной подписке.
 	replayLineLimit = 200
-	// replayMaxBytes — окно чтения хвоста лога с конца файла: лог и так
-	// ограничен run.log_max_bytes (10 МиБ по умолчанию), больше не нужно.
-	replayMaxBytes int64 = 10 << 20
 	// maxLogTail — предел строк, которые можно запросить параметром tail.
 	maxLogTail = 5000
+	// logTruncatedMarker — маркер обрезки ответа ручки лога: совпадает с
+	// маркером раннера при достижении run.log_max_bytes. Байтовый кап
+	// действует и на чтение, а не только на запись файла.
+	logTruncatedMarker = "--- log truncated ---\n"
 	// topicRunPrefix — префикс темы запуска; сама тема — "run:<id>".
 	topicRunPrefix = "run:"
 	// eventLine и eventDone — имена событий SSE запуска.
@@ -441,9 +443,20 @@ func (srv *Server) executeRun(
 		sequence++
 		return strconv.Itoa(sequence)
 	}
-	// finishedSent защищает от повторного finished, если паника случилась уже
-	// после публикации итога (например, в push-уведомлении).
-	finishedSent := false
+	// finalize публикует итог запуска ровно один раз: обычный путь и паника
+	// делят один флаг, поэтому паника после публикации (например, в
+	// notifyRunFinished) не дублирует done и повторный FinishRun.
+	finalized := false
+	finalize := func(run *scripts.Run) {
+		if finalized {
+			return
+		}
+		finalized = true
+		srv.finishRun(ctx, runID, run)
+		srv.pruneRunsAfterFinish(ctx)
+		srv.publishDone(topic, nextID(), run.Status, run.ExitCode)
+		srv.publishRunFinished(script.ID, script.Name, runID, run.Status, run.ExitCode)
+	}
 	// Паника исполнителя не должна оставлять запись в running и подписчиков
 	// без done: закрываем запуск и публикуем итог.
 	defer func() {
@@ -462,16 +475,11 @@ func (srv *Server) executeRun(
 			StartedAt:  startedAt,
 			FinishedAt: time.Now().UTC(),
 		}
-		srv.finishRun(ctx, runID, &failed)
-		srv.pruneRunsAfterFinish(ctx)
-		srv.publishDone(topic, nextID(), failed.Status, failed.ExitCode)
-		if !finishedSent {
-			srv.publishRunFinished(script.ID, script.Name, runID, failed.Status, failed.ExitCode)
-		}
+		finalize(&failed)
 	}()
 
 	run, err := srv.deps.Runner.RunWithLogPath(ctx, script, func(line string) {
-		srv.deps.Broker.PublishTopic(topic, Event{ID: nextID(), Name: eventLine, Data: lineBody{Line: line}})
+		srv.deps.Broker.PublishTopic(topic, Event{ID: nextID(), Name: eventLine, Data: lineBody{Line: truncateSSELine(line)}})
 	}, func(logPath string) {
 		srv.storeRunLogPath(ctx, runID, logPath)
 	})
@@ -479,16 +487,13 @@ func (srv *Server) executeRun(
 		srv.deps.Logger.Warn("run not started", "run", runID, "script_id", script.ID, "error", err)
 	}
 	run.ID, run.ScriptID = runID, script.ID
-	srv.finishRun(ctx, runID, &run)
-	srv.pruneRunsAfterFinish(ctx)
-	srv.publishDone(topic, nextID(), run.Status, run.ExitCode)
-	srv.publishRunFinished(script.ID, script.Name, runID, run.Status, run.ExitCode)
-	finishedSent = true
+	finalize(&run)
 	srv.notifyRunFinished(&script, &run)
 }
 
 // storeRunLogPath сохраняет путь файла лога и не мешает запуску при сбое:
-// журнал останется доступен только после завершения, как раньше.
+// журнал останется доступен только после завершения, как раньше. Удалённая
+// запись (скрипт убрали во время запуска) даёт ErrNotFound и тоже не мешает.
 func (srv *Server) storeRunLogPath(ctx context.Context, runID int64, logPath string) {
 	if err := srv.deps.Store.SetRunLogPath(context.WithoutCancel(ctx), runID, logPath); err != nil {
 		srv.deps.Logger.Warn("store run log path", "run", runID, "error", err)
@@ -702,26 +707,34 @@ func (srv *Server) handleRunLog(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+	// Лексическая проверка выше не видит подмены цели: файл лога заменяют
+	// симлинком на чужой файл, а os.Open идёт по ссылке. Отклоняем симлинк
+	// до чтения в любой из веток ниже.
+	if logFileIsSymlink(run.LogPath) {
+		srv.writeLogSymlinkError(w, id, run.LogPath)
+
+		return
+	}
 	tail, tailOK := parseLogTail(r.URL.Query().Get("tail"))
 	if !tailOK {
 		srv.writeError(w, http.StatusBadRequest, "bad_tail", "tail must be a positive number")
 
 		return
 	}
+	logCap := srv.deps.Runner.LogMax()
 	if tail > 0 {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		for _, line := range tailLines(run.LogPath, srv.deps.Runner.LogDir(), tail) {
-			if _, writeErr := io.WriteString(w, line+"\n"); writeErr != nil {
-				srv.deps.Logger.Warn("write run log", "run", id, "error", writeErr)
-
-				return
-			}
-		}
+		srv.writeTailCapped(w, id, run.LogPath, tail, logCap)
 
 		return
 	}
-	file, err := os.Open(filepath.Clean(run.LogPath))
+	file, err := openLogFile(run.LogPath)
 	if err != nil {
+		if logFileIsSymlink(run.LogPath) {
+			srv.writeLogSymlinkError(w, id, run.LogPath)
+
+			return
+		}
 		srv.writeError(w, http.StatusNotFound, "no_log", "log file is missing")
 
 		return
@@ -729,9 +742,69 @@ func (srv *Server) handleRunLog(w http.ResponseWriter, r *http.Request) {
 	defer file.Close() //nolint:errcheck // закрытие файла только на чтение не влияет на ответ.
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	if _, err := io.Copy(w, file); err != nil {
+	if err := copyLogCapped(w, file, logCap); err != nil {
 		srv.deps.Logger.Warn("write run log", "run", id, "error", err)
 	}
+}
+
+// writeTailCapped отдаёт последние строки лога, ограничивая объём ответа
+// капом в байтах: maxLogTail строк по 8 МиБ теоретически дают 40 ГиБ.
+// Ответ, обрезанный капом, заканчивается маркером, как файл раннера при
+// переполнении. Принимает только нужные поля запуска, а не весь Run.
+func (srv *Server) writeTailCapped(w http.ResponseWriter, runID int64, logPath string, tail int, maxBytes int64) {
+	// Файл больше капа: окно чтения с конца заведомо не покрыло весь лог,
+	// ответ неполный даже если строки влезли в кап построчно.
+	capped := false
+	if info, err := os.Stat(filepath.Clean(logPath)); err == nil && info.Size() > maxBytes {
+		capped = true
+	}
+	var written int64
+	for _, line := range tailLines(logPath, srv.deps.Runner.LogDir(), tail, maxBytes) {
+		if written+int64(len(line)+1) > maxBytes {
+			capped = true
+
+			break
+		}
+		if _, err := io.WriteString(w, line+"\n"); err != nil {
+			srv.deps.Logger.Warn("write run log", "run", runID, "error", err)
+
+			return
+		}
+		written += int64(len(line) + 1)
+	}
+	if capped {
+		if _, err := io.WriteString(w, logTruncatedMarker); err != nil {
+			srv.deps.Logger.Warn("write run log", "run", runID, "error", err)
+		}
+	}
+}
+
+// copyLogCapped отдаёт файл лога, ограничивая объём капом в байтах.
+// Превышение капа закрывается маркером, как обрезанный раннером файл.
+func copyLogCapped(w io.Writer, file *os.File, maxBytes int64) error {
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("stat log: %w", err)
+	}
+	if info.Size() <= maxBytes {
+		_, err := io.Copy(w, file)
+
+		return err
+	}
+	if _, err := io.CopyN(w, file, maxBytes); err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, logTruncatedMarker)
+
+	return err
+}
+
+// writeLogSymlinkError отвечает 422 на симлинк вместо файла лога и
+// предупреждает в журнале: подмена файла, созданного раннером, означает
+// вмешательство в данные, молча отдавать чужой файл нельзя.
+func (srv *Server) writeLogSymlinkError(w http.ResponseWriter, runID int64, path string) {
+	srv.deps.Logger.Warn("run log is a symlink", "run", runID, "path", path)
+	srv.writeError(w, http.StatusUnprocessableEntity, "invalid_script", "log file is invalid")
 }
 
 // handleRunStream отдаёт вывод запуска: хвост лога завершённого запуска или
@@ -755,7 +828,7 @@ func (srv *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if run.Status != scripts.StatusRunning {
-		srv.serveSSE(w, r, replayRun(run, srv.deps.Runner.LogDir()))
+		srv.serveSSE(w, r, replayRun(run, srv.deps.Runner.LogDir(), srv.deps.Runner.LogMax()))
 
 		return
 	}
@@ -771,15 +844,15 @@ func (srv *Server) handleRunStream(w http.ResponseWriter, r *http.Request) {
 }
 
 // replayRun отдаёт хвост лога завершённого запуска и событие done.
-func replayRun(run scripts.Run, logDir string) <-chan Event { //nolint:gocritic // Run передаётся по значению из выборки базы.
+func replayRun(run scripts.Run, logDir string, maxBytes int64) <-chan Event { //nolint:gocritic // Run передаётся по значению из выборки базы.
 	out := make(chan Event, replayLineLimit+1)
 	sequence := 0
 	nextID := func() string {
 		sequence++
 		return strconv.Itoa(sequence)
 	}
-	for _, line := range tailLines(run.LogPath, logDir, replayLineLimit) {
-		out <- Event{ID: nextID(), Name: eventLine, Data: lineBody{Line: line}}
+	for _, line := range tailLines(run.LogPath, logDir, replayLineLimit, maxBytes) {
+		out <- Event{ID: nextID(), Name: eventLine, Data: lineBody{Line: truncateSSELine(line)}}
 	}
 	out <- Event{ID: nextID(), Name: eventDone, Data: doneBody{Status: run.Status, ExitCode: run.ExitCode}}
 	close(out)
@@ -851,15 +924,17 @@ func (srv *Server) finalStatus(ctx context.Context, runID int64) (string, int) {
 	return run.Status, run.ExitCode
 }
 
-// tailLines читает до limit последних строк файла, просматривая не больше
-// replayMaxBytes с конца. Путь обязан лежать внутри каталога логов: запись в
-// базе не должна давать чтение произвольного файла. Отсутствующий файл даёт
-// пустой хвост.
-func tailLines(path, dir string, limit int) []string {
+// tailLines читает до limit последних строк файла, просматривая с конца не
+// больше maxBytes (текущий run.log_max_bytes). Путь обязан лежать внутри
+// каталога логов: запись в базе не должна давать чтение произвольного файла.
+// Отсутствующий файл даёт пустой хвост.
+func tailLines(path, dir string, limit int, maxBytes int64) []string {
 	if limit <= 0 || !logPathInDir(dir, path) {
 		return nil
 	}
-	file, err := os.Open(filepath.Clean(path))
+	// Нулевой кап означал бы пустое окно чтения: floor в 1 байт вместо паники.
+	maxBytes = max(maxBytes, 1)
+	file, err := openLogFile(path)
 	if err != nil {
 		return nil
 	}
@@ -871,8 +946,9 @@ func tailLines(path, dir string, limit int) []string {
 	}
 	size := info.Size()
 	// Читаем с конца блоками: для последних строк обычно хватает 64 КиБ,
-	// окно расширяется только если строк в нём меньше нужного.
-	window := int64(64 << 10)
+	// окно расширяется только если строк в нём меньше нужного, но никогда
+	// не вылезает за байтовый кап ответов ручки лога.
+	window := min(int64(64<<10), maxBytes)
 	var (
 		data  []byte
 		start int64
@@ -888,7 +964,7 @@ func tailLines(path, dir string, limit int) []string {
 		}
 		// Первая строка окна может быть обрезана, поэтому считаем только
 		// переводы строк.
-		if start == 0 || bytes.Count(data, []byte("\n")) >= limit || window >= replayMaxBytes {
+		if start == 0 || bytes.Count(data, []byte("\n")) >= limit || window >= maxBytes {
 			break
 		}
 		window *= 2
@@ -917,6 +993,21 @@ func runTopic(id int64) string {
 // которым владеет раннер. Единая реализация — scripts.IsPathInDir.
 func logPathInDir(dir, path string) bool {
 	return scripts.IsPathInDir(dir, path)
+}
+
+// openLogFile открывает файл лога только для чтения, не переходя по симлинку
+// в последнем компоненте пути (O_NOFOLLOW, Linux): подменённый лог даёт
+// ошибку ELOOP вместо чужого содержимого. Путь уже проверен logPathInDir.
+func openLogFile(path string) (*os.File, error) {
+	return os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+}
+
+// logFileIsSymlink сообщает, является ли путь симлинком (lstat без перехода).
+// Отсутствующий файл — не симлинк: его обрабатывает обычная ветка no_log.
+func logFileIsSymlink(path string) bool {
+	info, err := os.Lstat(filepath.Clean(path))
+
+	return err == nil && info.Mode()&os.ModeSymlink != 0
 }
 
 // apply накладывает заданные поля на загруженный скрипт.

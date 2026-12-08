@@ -125,7 +125,7 @@ type Server struct {
 	pruneEvery uint64
 	// health хранит кэш подсистем /api/health: проверка Docker — сетевой
 	// вызов, а health опрашивают часто.
-	healthMu   sync.Mutex
+	healthMu   sync.RWMutex
 	healthSubs subsystemBody
 	healthAt   time.Time
 	healthTTL  time.Duration
@@ -281,21 +281,29 @@ func (srv *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 // subsystems отдаёт состояние необязательных зависимостей, переиспользуя
-// закэшированный результат healthCacheTTL.
+// закэшированный результат healthCacheTTL. Проб идёт без лока: висящий
+// Docker-проб не сериализует параллельные /api/health. Запись под локом с
+// double-check: если другой запрос уже обновил кэш, свежее не перезаписываем.
 func (srv *Server) subsystems(ctx context.Context) subsystemBody {
-	srv.healthMu.Lock()
-	defer srv.healthMu.Unlock()
-
 	now := srv.healthNow()
-	if !srv.healthAt.IsZero() && now.Sub(srv.healthAt) < srv.healthTTL {
-		return srv.healthSubs
+	srv.healthMu.RLock()
+	cached, at := srv.healthSubs, srv.healthAt
+	ttl := srv.healthTTL
+	srv.healthMu.RUnlock()
+	if !at.IsZero() && now.Sub(at) < ttl {
+		return cached
 	}
 	// Проверка идемпотентна и кэшируется: обрыв клиента не должен оставить
 	// в кэше ложное unavailable.
-	srv.healthSubs = srv.probeSubsystems(context.WithoutCancel(ctx))
-	srv.healthAt = now
+	probed := srv.probeSubsystems(context.WithoutCancel(ctx))
+	srv.healthMu.Lock()
+	defer srv.healthMu.Unlock()
+	if !srv.healthAt.IsZero() && now.Sub(srv.healthAt) < srv.healthTTL {
+		return srv.healthSubs
+	}
+	srv.healthSubs, srv.healthAt = probed, now
 
-	return srv.healthSubs
+	return probed
 }
 
 // probeSubsystems опрашивает необязательные зависимости. Единственный

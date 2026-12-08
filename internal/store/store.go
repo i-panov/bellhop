@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite" // драйвер без cgo
 
@@ -147,7 +148,7 @@ var columnMigrations = []struct {
 	statement string
 }{
 	{
-		table:  "webauthn_credentials",
+		table:  "webauthn_credentials", //nolint:goconst // см. knownTables ниже
 		column: "backup_eligible",
 		statement: `ALTER TABLE webauthn_credentials
 			ADD COLUMN backup_eligible INTEGER NOT NULL DEFAULT 0`,
@@ -166,7 +167,7 @@ var droppedColumns = []struct {
 	column    string
 	statement string
 }{
-	{table: "scripts", column: "workdir", statement: `ALTER TABLE scripts DROP COLUMN workdir`},
+	{table: "scripts", column: "workdir", statement: `ALTER TABLE scripts DROP COLUMN workdir`}, //nolint:goconst // см. knownTables ниже
 	{table: "scripts", column: "env_file", statement: `ALTER TABLE scripts DROP COLUMN env_file`},
 }
 
@@ -291,9 +292,35 @@ func secureDatabaseFiles(path string) error {
 	return nil
 }
 
+// knownTables — таблицы схемы Bellhop, которые вправе опрашивать hasColumn.
+// Вызывающие передают только константы из columnMigrations и droppedColumns,
+// но bind-параметр в table-valued pragma хрупок (не все версии SQLite его
+// разрешают), а интерполяция чужого имени — инъекция. Поэтому имя сверяется
+// с белым списком, а неизвестная таблица считается отсутствующей: PRAGMA
+// table_info по несуществующей таблице и так возвращает пустой набор.
+var knownTables = map[string]struct{}{
+	"scripts":              {},
+	"runs":                 {},
+	"devices":              {},
+	"sessions":             {},
+	"pair_tokens":          {},
+	"webauthn_credentials": {},
+	"push_subscriptions":   {},
+	"settings":             {},
+	"webauthn_challenges":  {},
+	"metric_samples":       {},
+	"series_samples":       {},
+}
+
 // hasColumn сообщает, есть ли колонка у таблицы.
 func hasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+	if _, ok := knownTables[table]; !ok {
+		return false, nil
+	}
+	// Имя уже проверено по белому списку, кавычки с удвоением — второй
+	// рубеж: идентификатор не может вырваться из литерала.
+	query := fmt.Sprintf(`SELECT name FROM pragma_table_info(%s)`, quoteIdent(table)) //nolint:gosec // имя из knownTables, quoteIdent экранирует
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return false, fmt.Errorf("read columns of %s: %w", table, err)
 	}
@@ -313,4 +340,10 @@ func hasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, err
 	}
 
 	return false, nil
+}
+
+// quoteIdent оформляет идентификатор двойными кавычками с удвоением
+// внутренних кавычек — стандартное экранирование SQLite.
+func quoteIdent(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }

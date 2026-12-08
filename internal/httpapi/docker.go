@@ -162,7 +162,7 @@ func (srv *Server) dockerLogEvents(ctx context.Context, id string, reader io.Rea
 		scanner := bufio.NewScanner(reader)
 		scanner.Buffer(make([]byte, 64<<10), dockerLogLineMax)
 		for scanner.Scan() {
-			event := Event{Name: eventLine, Data: lineBody{Line: scanner.Text()}}
+			event := Event{Name: eventLine, Data: lineBody{Line: truncateSSELine(scanner.Text())}}
 			select {
 			case events <- event:
 			case <-ctx.Done():

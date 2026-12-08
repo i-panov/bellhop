@@ -577,6 +577,105 @@ func TestRunLogDownload(t *testing.T) {
 	}
 }
 
+// TestRunLogRespectsLogMax проверяет, что обе ветки ручки лога (tail и
+// полный файл) ограничены текущим RunLogMax с маркером обрезки.
+func TestRunLogRespectsLogMax(t *testing.T) {
+	t.Parallel()
+
+	const logMax = 1024
+	srv, st, _ := newScriptServerWith(t, &fakeExecutor{}, scripts.Config{LogMax: logMax})
+	script := seedScript(t, st, "BigLog")
+	handler := srv.Handler()
+
+	const marker = "--- log truncated ---\n"
+	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	path := filepath.Join(srv.deps.Runner.LogDir(), "big.log")
+	lines := make([]string, 0, 500)
+	for index := range 500 {
+		lines = append(lines, "line "+strconv.Itoa(index)+" "+strings.Repeat("y", 50))
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+	if err := st.FinishRun(t.Context(), runID, &scripts.Run{
+		Status: scripts.StatusSuccess, LogPath: path,
+	}); err != nil {
+		t.Fatalf("finish run: %v", err)
+	}
+
+	full := doScriptRequest(t, handler, http.MethodGet,
+		"/api/runs/"+strconv.FormatInt(runID, 10)+"/log", "")
+	if full.Code != http.StatusOK {
+		t.Fatalf("full log status = %d, want 200: %s", full.Code, full.Body)
+	}
+	if got := full.Body.Len(); got != logMax+len(marker) {
+		t.Errorf("full log size = %d, want %d (cap + marker)", got, logMax+len(marker))
+	}
+	if !strings.HasSuffix(full.Body.String(), marker) {
+		t.Errorf("full log has no trailing %q marker", marker)
+	}
+
+	tailed := doScriptRequest(t, handler, http.MethodGet,
+		"/api/runs/"+strconv.FormatInt(runID, 10)+"/log?tail=5000", "")
+	if tailed.Code != http.StatusOK {
+		t.Fatalf("tail log status = %d, want 200: %s", tailed.Code, tailed.Body)
+	}
+	if got := tailed.Body.Len(); got > logMax+len(marker)+128 {
+		t.Errorf("tail log size = %d, want <= %d (cap + marker + slack)", got, logMax+len(marker)+128)
+	}
+	if !strings.Contains(tailed.Body.String(), marker) {
+		t.Errorf("tail log has no %q marker", marker)
+	}
+}
+
+// TestRunLogRejectsSymlink проверяет, что подмена файла лога симлинком на
+// чужой файл не отдаёт чужое содержимое: обе ветки ручки отвечают ошибкой.
+func TestRunLogRejectsSymlink(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{})
+	script := seedScript(t, st, "LinkLog")
+	handler := srv.Handler()
+
+	runID, err := st.StartRun(t.Context(), script.ID, "test", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("start run: %v", err)
+	}
+	path := filepath.Join(srv.deps.Runner.LogDir(), "run.log")
+	if err := os.WriteFile(path, []byte("real log\n"), 0o600); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+	if err := st.FinishRun(t.Context(), runID, &scripts.Run{
+		Status: scripts.StatusSuccess, LogPath: path,
+	}); err != nil {
+		t.Fatalf("finish run: %v", err)
+	}
+	secretPath := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("TOP-SECRET\n"), 0o600); err != nil {
+		t.Fatalf("write secret: %v", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove log: %v", err)
+	}
+	if err := os.Symlink(secretPath, path); err != nil {
+		t.Fatalf("symlink log: %v", err)
+	}
+
+	logPath := "/api/runs/" + strconv.FormatInt(runID, 10) + "/log"
+	for _, query := range []string{"", "?tail=5"} {
+		rec := doScriptRequest(t, handler, http.MethodGet, logPath+query, "")
+		if rec.Code == http.StatusOK {
+			t.Errorf("GET %s status = 200, want an error", logPath+query)
+		}
+		if strings.Contains(rec.Body.String(), "TOP-SECRET") {
+			t.Errorf("GET %s leaked symlink target contents", logPath+query)
+		}
+	}
+}
+
 func TestRunStreamReplaysFinishedLog(t *testing.T) {
 	t.Parallel()
 
@@ -655,6 +754,37 @@ func TestScriptRoutesRequireSession(t *testing.T) {
 				t.Fatalf("status = %d, want 401", rec.Code)
 			}
 		})
+	}
+}
+
+// TestScriptRunTruncatesLongUserAgent проверяет, что сырой User-Agent не
+// пишется в базу целиком: колонка device ограничена 64 рунами, как имя
+// устройства в пейринге.
+func TestScriptRunTruncatesLongUserAgent(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{})
+	script := seedScript(t, st, "LongUA")
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+		"/api/scripts/"+strconv.FormatInt(script.ID, 10)+"/run", nil)
+	req.Header.Set("X-Requested-With", "bellhop")
+	req.Header.Set("User-Agent", strings.Repeat("ы", 5000))
+	req.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "test"})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("run status = %d, want 202: %s", rec.Code, rec.Body)
+	}
+	runID := decodeScriptBody[runStartedBody](t, rec).RunID
+	waitRunTerminal(t, st, runID)
+
+	run, err := st.GetRun(t.Context(), runID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if got := len([]rune(run.Device)); got > 64 {
+		t.Errorf("device runes = %d, want <= 64", got)
 	}
 }
 
@@ -1015,22 +1145,30 @@ func TestTailLines(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatalf("write log: %v", err)
 	}
-	tail := tailLines(path, logDir, 200)
+	tail := tailLines(path, logDir, 200, 10<<20)
 	if len(tail) != 200 {
 		t.Fatalf("tail lines = %d, want 200", len(tail))
 	}
 	if tail[0] != "line 50" || tail[len(tail)-1] != "line 249" {
 		t.Errorf("tail bounds = %q..%q, want line 50..line 249", tail[0], tail[len(tail)-1])
 	}
-	if got := tailLines(filepath.Join(logDir, "missing.log"), logDir, 10); got != nil {
+	if got := tailLines(filepath.Join(logDir, "missing.log"), logDir, 10, 10<<20); got != nil {
 		t.Errorf("missing log tail = %q, want nil", got)
 	}
 	outside := filepath.Join(t.TempDir(), "outside.log")
 	if err := os.WriteFile(outside, []byte("secret\n"), 0o600); err != nil {
 		t.Fatalf("write outside log: %v", err)
 	}
-	if got := tailLines(outside, logDir, 10); got != nil {
+	if got := tailLines(outside, logDir, 10, 10<<20); got != nil {
 		t.Errorf("outside log tail = %q, want nil", got)
+	}
+	// Байтовый кап режет окно чтения с конца: хвост не вылезает за кап.
+	capped := tailLines(path, logDir, 200, 100)
+	if len(capped) == 0 || capped[len(capped)-1] != "line 249" {
+		t.Fatalf("capped tail = %q, want tail ending with line 249", capped)
+	}
+	if got := len(strings.Join(capped, "\n")) + 1; got > 256 {
+		t.Errorf("capped tail size = %d, want <= 256", got)
 	}
 }
 

@@ -168,24 +168,36 @@ func (rd *Reader) Read(ctx context.Context) (List, error) {
 	return cloneList(list), nil
 }
 
+// lockPollInterval — пауза между попытками взять мьютекс без горутины:
+// отмена запроса замечается за единицы миллисекунд, а не ждёт чужой срез.
+const lockPollInterval = 5 * time.Millisecond
+
 // lock берёт мьютекс с уважением к отмене: sync.Mutex сам не отменяется, а
 // запрос не должен висеть в очереди за чужим срезом.
 func (rd *Reader) lock(ctx context.Context) error {
-	acquired := make(chan struct{})
-	go func() {
-		rd.mu.Lock()
-		close(acquired)
-	}()
-	select {
-	case <-acquired:
-		return nil
-	case <-ctx.Done():
-		// Дожидаемся захвата и сразу отпускаем: мьютекс не должен остаться
-		// заблокированным горутиной, которая уже никому не нужна.
-		<-acquired
-		rd.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("read processes: %w", err)
+	}
+	for {
+		if rd.mu.TryLock() {
+			// Отмена пришла одновременно с захватом: мьютекс отдаём
+			// обратно, чтобы не держать чужую очередь.
+			if err := ctx.Err(); err != nil {
+				rd.mu.Unlock()
 
-		return fmt.Errorf("read processes: %w", ctx.Err())
+				return fmt.Errorf("read processes: %w", err)
+			}
+
+			return nil
+		}
+		timer := time.NewTimer(lockPollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return fmt.Errorf("read processes: %w", ctx.Err())
+		case <-timer.C:
+		}
 	}
 }
 

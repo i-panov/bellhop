@@ -4,15 +4,19 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"bellhop/internal/metrics"
+	"bellhop/internal/scripts"
 )
 
 // receive ждёт одно событие из канала и падает по таймауту.
@@ -288,4 +292,86 @@ func TestUnsubscribeIsIdempotent(t *testing.T) {
 
 	// Публикация после отписки не должна паниковать.
 	br.Publish(Event{Name: "after"})
+}
+
+// TestTruncateSSELineCapsThickLine проверяет, что толстая SSE-строка режется
+// до капа с маркером, а короткая проходит как есть.
+func TestTruncateSSELineCapsThickLine(t *testing.T) {
+	t.Parallel()
+
+	thick := strings.Repeat("я", 1<<20)
+	got := truncateSSELine(thick)
+	if !strings.HasSuffix(got, sseLineTruncatedSuffix) {
+		t.Fatalf("truncated line has no marker: %d bytes", len(got))
+	}
+	if len(got) > sseMaxLineBytes+len(sseLineTruncatedSuffix) {
+		t.Fatalf("truncated line = %d bytes, want <= %d", len(got), sseMaxLineBytes+len(sseLineTruncatedSuffix))
+	}
+	if short := "ok"; truncateSSELine(short) != short {
+		t.Errorf("short line = %q, want unchanged", truncateSSELine(short))
+	}
+}
+
+// TestDockerLogEventsTruncatesThickLine проверяет, что живой docker-поток
+// режет толстую строку для SSE.
+func TestDockerLogEventsTruncatesThickLine(t *testing.T) {
+	t.Parallel()
+
+	// Строка толще SSE-капа (64 КиБ), но короче предела сканера docker-потока
+	// (1 МиБ): проверяется именно SSE-обрезка, а не лимит чтения.
+	thick := strings.Repeat("x", 256<<10)
+	reader := io.NopCloser(strings.NewReader(thick + "\n"))
+	srv := &Server{deps: Deps{Logger: slog.Default()}}
+	events := srv.dockerLogEvents(t.Context(), "c1", reader)
+	ev := receive(t, events)
+	line, ok := ev.Data.(lineBody)
+	if !ok {
+		t.Fatalf("event data = %T, want lineBody", ev.Data)
+	}
+	if !strings.HasSuffix(line.Line, sseLineTruncatedSuffix) {
+		t.Fatalf("docker SSE line has no marker: %d bytes", len(line.Line))
+	}
+	if len(line.Line) > sseMaxLineBytes+len(sseLineTruncatedSuffix) {
+		t.Fatalf("docker SSE line = %d bytes, want <= %d", len(line.Line), sseMaxLineBytes+len(sseLineTruncatedSuffix))
+	}
+}
+
+// TestReplayRunTruncatesSSEKeepsFile проверяет, что повтор завершённого
+// запуска режет толстую строку в SSE-представлении, а файл лога остаётся цел.
+func TestReplayRunTruncatesSSEKeepsFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	thick := strings.Repeat("z", 1<<20)
+	path := filepath.Join(dir, "run.log")
+	if err := os.WriteFile(path, []byte(thick+"\n"), 0o600); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+	run := scripts.Run{LogPath: path, Status: scripts.StatusSuccess, ExitCode: 0}
+	var lines []string
+	for ev := range replayRun(run, dir, 10<<20) {
+		if ev.Name == eventLine {
+			body, ok := ev.Data.(lineBody)
+			if !ok {
+				t.Fatalf("event data = %T, want lineBody", ev.Data)
+			}
+			lines = append(lines, body.Line)
+		}
+	}
+	if len(lines) != 1 {
+		t.Fatalf("replay lines = %d, want 1", len(lines))
+	}
+	if !strings.HasSuffix(lines[0], sseLineTruncatedSuffix) {
+		t.Fatalf("replay SSE line has no marker: %d bytes", len(lines[0]))
+	}
+	if len(lines[0]) > sseMaxLineBytes+len(sseLineTruncatedSuffix) {
+		t.Fatalf("replay SSE line = %d bytes, want <= %d", len(lines[0]), sseMaxLineBytes+len(sseLineTruncatedSuffix))
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	if len(data) != 1<<20+1 {
+		t.Fatalf("log file = %d bytes, want %d (file must stay intact)", len(data), 1<<20+1)
+	}
 }

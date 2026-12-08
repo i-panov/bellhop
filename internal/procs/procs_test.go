@@ -421,6 +421,96 @@ func TestReadUnavailableRoot(t *testing.T) {
 	}
 }
 
+// TestLockRespectsCancelWithoutWaiting проверяет, что отменённый lock не ждёт
+// освобождения мьютекса чужим срезом: отмена возвращается быстро, а не после
+// ~400мс удержания мьютекса.
+func TestLockRespectsCancelWithoutWaiting(t *testing.T) {
+	t.Parallel()
+
+	rd := &Reader{procRoot: t.TempDir()}
+	rd.mu.Lock()
+	go func() {
+		time.Sleep(400 * time.Millisecond)
+		rd.mu.Unlock()
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+	}()
+	defer cancel()
+
+	start := time.Now()
+	err := rd.lock(ctx)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("lock(canceled ctx) = nil, want error")
+	}
+	// Старая реализация ждала захвата мьютекса (~400мс) даже после отмены.
+	if elapsed > 200*time.Millisecond {
+		t.Errorf("canceled lock took %v, want < 200ms (must not wait for mutex)", elapsed)
+	}
+}
+
+// TestReadCancelStormReturns — нагрузочный кейс: 50 параллельных Read, половина
+// с отменой; все возвращаются, отменённые — не дожидаясь чужого среза.
+func TestReadCancelStormReturns(t *testing.T) {
+	t.Parallel()
+
+	tree := newProcTree(t)
+	tree.writeCPU(t, 100)
+	tree.writeProcess(t, process{pid: 1, name: "init", args: []string{"init"}, state: "S"})
+
+	// Долгий срез держит мьютекс ~400мс: отменённые вызовы обязаны вернуться
+	// раньше, а не в очереди за ним.
+	reader := &Reader{procRoot: tree.root, pause: 400 * time.Millisecond}
+
+	const callers = 50
+	errs := make([]error, callers)
+	elapsed := make([]time.Duration, callers)
+	var group sync.WaitGroup
+	for index := range callers {
+		group.Add(1)
+		go func(index int) {
+			defer group.Done()
+			ctx, cancel := context.WithCancel(context.Background())
+			if index%2 == 1 {
+				go func() {
+					time.Sleep(20 * time.Millisecond)
+					cancel()
+				}()
+			} else {
+				defer cancel()
+			}
+			start := time.Now()
+			_, errs[index] = reader.Read(ctx)
+			elapsed[index] = time.Since(start)
+		}(index)
+	}
+	done := make(chan struct{})
+	go func() {
+		group.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("50 parallel Read did not return within 10s")
+	}
+	for index := range callers {
+		if index%2 == 1 {
+			if errs[index] == nil {
+				t.Errorf("caller %d: canceled Read error = nil, want cancel", index)
+			}
+			if elapsed[index] > 300*time.Millisecond {
+				t.Errorf("caller %d: canceled Read took %v, want < 300ms", index, elapsed[index])
+			}
+		} else if errs[index] != nil {
+			t.Errorf("caller %d: Read error = %v, want success", index, errs[index])
+		}
+	}
+}
+
 func TestSignalPolicyAllows(t *testing.T) {
 	t.Parallel()
 

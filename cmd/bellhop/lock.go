@@ -28,6 +28,22 @@ func acquireInstanceLock(dataDir string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open instance lock %q: %w", path, err)
 	}
+	// OpenFile не меняет права существующего файла, а каталог данных могли
+	// предсоздать с широкими правами — приводим к 0600, как ensurePrivateDir
+	// и secureDatabaseFiles (секретов в файле нет, но лишний доступ ни к чему).
+	info, statErr := file.Stat()
+	if statErr != nil {
+		closeErr := file.Close()
+
+		return nil, errors.Join(fmt.Errorf("stat instance lock %q: %w", path, statErr), closeErr)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		if err := file.Chmod(lockFileMode); err != nil {
+			closeErr := file.Close()
+
+			return nil, errors.Join(fmt.Errorf("chmod instance lock %q: %w", path, err), closeErr)
+		}
+	}
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		closeErr := file.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {

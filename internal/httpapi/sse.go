@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Event — сообщение SSE. ID попадает в поле id кадра (если не пуст), а Name
@@ -56,6 +57,30 @@ type subscription struct {
 // brokerBuffer — размер буфера подписчика. Переполненный буфер теряет
 // события: медленный клиент не должен блокировать публикацию.
 const brokerBuffer = 64
+
+// sseMaxLineBytes — предел SSE-представления одной строки вывода в байтах:
+// медленный подписчик живого запуска держит до brokerBuffer строк, и без капа
+// 64 строки по 8 МиБ занимали бы ~512 МиБ. Файловые логи не режутся — режется
+// только SSE-представление в месте публикации line-событий.
+const sseMaxLineBytes = 64 << 10
+
+// sseLineTruncatedSuffix — маркер обрезки SSE-строки: совпадает с маркером
+// раннера для строк длиннее 8 МиБ, чтобы клиенты видели единый формат.
+const sseLineTruncatedSuffix = "… (truncated)"
+
+// truncateSSELine режет SSE-представление строки до sseMaxLineBytes, не
+// разрывая многобайтовые символы, и дописывает маркер обрезки.
+func truncateSSELine(line string) string {
+	if len(line) <= sseMaxLineBytes {
+		return line
+	}
+	cut := line[:sseMaxLineBytes]
+	for !utf8.ValidString(cut) && cut != "" {
+		cut = cut[:len(cut)-1]
+	}
+
+	return cut + sseLineTruncatedSuffix
+}
 
 // sseHeartbeat — период keep-alive комментария, чтобы прокси не рвали поток.
 const sseHeartbeat = 15 * time.Second

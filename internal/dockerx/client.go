@@ -43,6 +43,13 @@ const (
 	availableTimeout = 2 * time.Second
 	// statsTimeout — предел одного замера CPU/RAM.
 	statsTimeout = 3 * time.Second
+	// statsWorkers — сколько замеров stats идут параллельно: один висящий
+	// демон не должен выстраивать весь список в очередь.
+	statsWorkers = 4
+	// containersTimeout — общий дедлайн на весь список со статистикой:
+	// 20 контейнеров по statsTimeout последовательно висели бы ~60с,
+	// а параллельный опрос с этим капом укладывается примерно в 10с.
+	containersTimeout = 10 * time.Second
 )
 
 // Container — контейнер в списке панели.
@@ -129,7 +136,7 @@ func (cl *Client) Containers(ctx context.Context) ([]Container, error) {
 	out := make([]Container, 0, len(items))
 	for index := range items {
 		item := &items[index]
-		live := Container{
+		out = append(out, Container{
 			ID:        item.ID,
 			Name:      containerName(item.Names),
 			Image:     item.Image,
@@ -138,14 +145,41 @@ func (cl *Client) Containers(ctx context.Context) ([]Container, error) {
 			Project:   item.Labels[composeProjectLabel],
 			Ports:     formatPorts(item.Ports),
 			CreatedAt: time.Unix(item.Created, 0).UTC(),
+		})
+	}
+	// Замеры stats идут параллельно с bounded concurrency: каждый
+	// висящий демон упирается в свой statsTimeout, а весь список — в общий
+	// containersTimeout. Индексы запущенных контейнеров известны заранее,
+	// воркеры пишут каждый в свою ячейку: гонки нет.
+	running := make([]int, 0, len(items))
+	for index := range items {
+		if items[index].State == container.StateRunning {
+			running = append(running, index)
 		}
-		if item.State == container.StateRunning {
-			// Один медленный контейнер не должен подвешивать весь список.
-			statCtx, cancel := context.WithTimeout(ctx, statsTimeout)
-			live.CPU, live.MemUsed, live.MemMax = cl.stats(statCtx, item.ID)
-			cancel()
+	}
+	if len(running) > 0 {
+		listCtx, cancel := context.WithTimeout(ctx, containersTimeout)
+		defer cancel()
+		sem := make(chan struct{}, statsWorkers)
+		var group sync.WaitGroup
+		for _, index := range running {
+			group.Add(1)
+			go func(index int) {
+				defer group.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-listCtx.Done():
+					return
+				}
+				// Один медленный контейнер не должен подвешивать весь список.
+				statCtx, cancel := context.WithTimeout(listCtx, statsTimeout)
+				defer cancel()
+				cpu, memUsed, memMax := cl.stats(statCtx, items[index].ID)
+				out[index].CPU, out[index].MemUsed, out[index].MemMax = cpu, memUsed, memMax
+			}(index)
 		}
-		out = append(out, live)
+		group.Wait()
 	}
 	sortContainers(out)
 

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,6 +44,11 @@ type fakeSDK struct {
 	logs       io.ReadCloser
 	logsErr    error
 	pingErr    error
+	// statsDelay — искусственная медлительность stats: нагрузочный тест
+	// проверяет, что медленные замеры идут параллельно.
+	statsDelay      time.Duration
+	statsConcurrent atomic.Int32
+	statsMaxSeen    atomic.Int32
 
 	started         []string
 	stopped         []string
@@ -59,7 +65,25 @@ func (f *fakeSDK) ContainerList(context.Context, container.ListOptions) ([]conta
 }
 
 // ContainerStatsOneShot отдаёт замер из карты или ошибку.
-func (f *fakeSDK) ContainerStatsOneShot(_ context.Context, id string) (container.StatsResponseReader, error) {
+func (f *fakeSDK) ContainerStatsOneShot(ctx context.Context, id string) (container.StatsResponseReader, error) {
+	if f.statsDelay > 0 {
+		current := f.statsConcurrent.Add(1)
+		for {
+			seen := f.statsMaxSeen.Load()
+			if current <= seen || f.statsMaxSeen.CompareAndSwap(seen, current) {
+				break
+			}
+		}
+		defer f.statsConcurrent.Add(-1)
+		timer := time.NewTimer(f.statsDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return container.StatsResponseReader{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
 	result, found := f.stats[id]
 	if !found {
 		return container.StatsResponseReader{}, fmt.Errorf("stats for %s: %w", id, errs.ErrNotFound)
@@ -221,6 +245,45 @@ func TestContainersFormatsSortsAndCollectsStats(t *testing.T) {
 	if db := got[1]; db.Health != "" {
 		t.Errorf("health of exited container = %q, want empty", db.Health)
 	}
+}
+
+// TestContainersStatsParallel — нагрузочный кейс: 8 медленных stats по 400мс
+// обязаны опрашиваться параллельно (иначе 8×400мс = 3.2с последовательно).
+func TestContainersStatsParallel(t *testing.T) {
+	t.Parallel()
+
+	const count = 8
+	created := int64(1700000000)
+	sdk := &fakeSDK{statsDelay: 400 * time.Millisecond, stats: make(map[string]fakeStats, count)}
+	for index := range count {
+		id := fmt.Sprintf("c%d", index)
+		sdk.list = append(sdk.list, container.Summary{
+			ID:      id,
+			Names:   []string{"/" + id},
+			Image:   "img",
+			State:   container.StateRunning,
+			Created: created,
+		})
+		sdk.stats[id] = fakeStats{response: container.StatsResponse{}}
+	}
+	start := time.Now()
+	got, err := (&Client{sdk: sdk}).Containers(t.Context())
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Containers() error = %v", err)
+	}
+	if len(got) != count {
+		t.Fatalf("Containers() len = %d, want %d", len(got), count)
+	}
+	// Параллельно с 4 воркерами: 2 волны по 400мс ≈ 0.8с. Последовательно
+	// было бы 3.2с. Порог 2с различает их с запасом на дрожание CI.
+	if elapsed > 2*time.Second {
+		t.Errorf("Containers() took %v with 8 slow stats, want < 2s (parallel poll)", elapsed)
+	}
+	if got := sdk.statsMaxSeen.Load(); got < 2 {
+		t.Errorf("max concurrent stats = %d, want >= 2", got)
+	}
+	t.Logf("parallel stats: %v, max concurrent %d", elapsed, sdk.statsMaxSeen.Load())
 }
 
 // TestContainersListError проверяет проброс ошибки списка.

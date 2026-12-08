@@ -20,6 +20,10 @@ const (
 	defaultRunLimit = 50
 	// maxRunLimit — верхняя граница limit.
 	maxRunLimit = 200
+	// maxRunFieldRunes — предел device и ip в рунах: сырой User-Agent и
+	// мусор из X-Forwarded-For не должны раздувать базу. Совпадает с
+	// пределом имени устройства в пейринге (auth.maxDeviceNameRunes).
+	maxRunFieldRunes = 64
 	// pruneRunsRanked — ранжирование запусков: свежие сверху отдельно по
 	// скрипту и по всей таблице.
 	pruneRunsRanked = `WITH ranked AS (
@@ -40,12 +44,15 @@ const (
 )
 
 // StartRun создаёт запись о запуске в статусе running и возвращает её ID.
-// Скрипт должен существовать, иначе возвращается errs.ErrNotFound.
+// Скрипт должен существовать, иначе возвращается errs.ErrNotFound. Длинные
+// device и clientIP обрезаются до 64 рун: сырой User-Agent и мусор из
+// X-Forwarded-For не должны раздувать базу.
 func (st *Store) StartRun(ctx context.Context, scriptID int64, device, clientIP string) (int64, error) {
 	res, err := st.db.ExecContext(ctx,
 		`INSERT INTO runs (script_id, status, started_at, device, ip)
 		 SELECT id, ?, ?, ?, ? FROM scripts WHERE id = ?`,
-		scripts.StatusRunning, time.Now().UTC(), device, clientIP, scriptID)
+		scripts.StatusRunning, time.Now().UTC(),
+		truncateRunes(device, maxRunFieldRunes), truncateRunes(clientIP, maxRunFieldRunes), scriptID)
 	if err != nil {
 		return 0, fmt.Errorf("insert run: %w", err)
 	}
@@ -69,14 +76,24 @@ func (st *Store) StartRun(ctx context.Context, scriptID int64, device, clientIP 
 // вызывает его сразу после создания файла: журнал доступен во время
 // выполнения, а стартовая уборка не удаляет файл как осиротевший, если
 // процесс упадёт. Запуск мог успеть завершиться: одинаковый путь в
-// FinishRun ничего не испортит.
+// FinishRun ничего не испортит. Несуществующий запуск даёт errs.ErrNotFound,
+// а не тихий no-op.
 func (st *Store) SetRunLogPath(ctx context.Context, id int64, path string) error {
 	if id <= 0 || path == "" {
 		return fmt.Errorf("run %d log path: %w", id, errs.ErrInvalid)
 	}
-	if _, err := st.db.ExecContext(ctx,
-		`UPDATE runs SET log_path = ? WHERE id = ?`, path, id); err != nil {
+	res, err := st.db.ExecContext(ctx,
+		`UPDATE runs SET log_path = ? WHERE id = ?`, path, id)
+	if err != nil {
 		return fmt.Errorf("set run %d log path: %w", id, err)
+	}
+
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("run %d log path rows affected: %w", id, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("run %d: %w", id, errs.ErrNotFound)
 	}
 
 	return nil
@@ -159,6 +176,16 @@ func (st *Store) queryRuns(ctx context.Context, query string, args ...any) ([]sc
 		return nil, fmt.Errorf("iterate runs: %w", err)
 	}
 	return list, nil
+}
+
+// truncateRunes обрезает строку до limit рун: сырой User-Agent и мусор из
+// заголовков не должны раздувать базу и ломать выдачу списков запусков.
+func truncateRunes(value string, limit int) string {
+	if runes := []rune(value); len(runes) > limit {
+		return string(runes[:limit])
+	}
+
+	return value
 }
 
 // clampRunLimit приводит limit к допустимому диапазону.

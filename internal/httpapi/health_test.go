@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,6 +43,88 @@ func (fake *healthDocker) Available(context.Context) bool {
 	fake.calls.Add(1)
 
 	return fake.available
+}
+
+// blockingHealthDocker — подменный Docker с висящим пробом: Available ждёт
+// release, считая параллельные входы, чтобы тест увидел сериализацию проба.
+type blockingHealthDocker struct {
+	release   chan struct{}
+	available bool
+	entered   atomic.Int32
+	maxSeen   atomic.Int32
+}
+
+// Containers отдаёт пустой список.
+func (fake *blockingHealthDocker) Containers(context.Context) ([]dockerx.Container, error) {
+	return nil, nil
+}
+
+// Action ничего не делает.
+func (fake *blockingHealthDocker) Action(context.Context, string, dockerx.Action) error {
+	return nil
+}
+
+// Logs отдаёт пустой поток.
+func (fake *blockingHealthDocker) Logs(context.Context, string, int) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("")), nil
+}
+
+// Available ждёт release и запоминает максимальную параллельность.
+func (fake *blockingHealthDocker) Available(ctx context.Context) bool {
+	current := fake.entered.Add(1)
+	for {
+		seen := fake.maxSeen.Load()
+		if current <= seen || fake.maxSeen.CompareAndSwap(seen, current) {
+			break
+		}
+	}
+	defer fake.entered.Add(-1)
+	select {
+	case <-fake.release:
+		return fake.available
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// TestSubsystemsProbesConcurrently проверяет, что два параллельных вызова
+// subsystems опрашивают подсистемы одновременно: висящий Docker-проб не должен
+// сериализовать /api/health на мьютексе до 2с.
+func TestSubsystemsProbesConcurrently(t *testing.T) {
+	t.Parallel()
+
+	docker := &blockingHealthDocker{release: make(chan struct{}), available: true}
+	srv := newHealthServer(t, docker, nil, nil)
+
+	results := make([]subsystemBody, 2)
+	var group sync.WaitGroup
+	for index := range results {
+		group.Go(func() {
+			results[index] = srv.subsystems(t.Context())
+		})
+	}
+	// Ждём, пока обе горутины пройдут проверку кэша и войдут в проб (кэш
+	// пуст, проб висит на release), затем отпускаем проб. Поллинг вместо
+	// фиксированного сна: на загруженном CI планировщик может стартовать
+	// вторую горутину дольше 200мс.
+	deadline := time.Now().Add(5 * time.Second)
+	for docker.entered.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("concurrent probes = %d, want 2 within 5s", docker.entered.Load())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(docker.release)
+	group.Wait()
+
+	if got := docker.maxSeen.Load(); got < 2 {
+		t.Errorf("max concurrent probes = %d, want 2 (probes must not serialize on the mutex)", got)
+	}
+	for index, body := range results {
+		if body.Docker != subsystemOK {
+			t.Errorf("result %d docker = %q, want ok", index, body.Docker)
+		}
+	}
 }
 
 // unavailablePasskeys — PasskeyAuth, сообщающий, что WebAuthn не настроен.

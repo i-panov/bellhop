@@ -247,3 +247,15 @@ func TestRunLogPathPersistsBeforeFinish(t *testing.T) {
 		t.Errorf("SetRunLogPath(empty) error = %v, want ErrInvalid", err)
 	}
 }
+
+// TestSetRunLogPathMissingRun проверяет, что сохранение пути лога
+// несуществующего запуска возвращает ErrNotFound, а не тихий no-op.
+func TestSetRunLogPathMissingRun(t *testing.T) {
+	t.Parallel()
+
+	st := storetest.Open(t, filepath.Join(t.TempDir(), "test.db"))
+
+	if err := st.SetRunLogPath(t.Context(), 9999, "/logs/ghost.log"); !errors.Is(err, errs.ErrNotFound) {
+		t.Errorf("SetRunLogPath(missing) error = %v, want ErrNotFound", err)
+	}
+}
