@@ -612,3 +612,83 @@ func TestSignalSendsConfiguredSignal(t *testing.T) {
 		t.Errorf("kill = (%d, %v), want (%d, SIGKILL)", gotPID, gotSignal, pid)
 	}
 }
+
+// TestSignalUnsupportedSignals проверяет, что всё кроме SIGTERM/SIGKILL
+// отклоняется до чтения procfs: kill-шов не вызывается, процесс не тронут.
+func TestSignalUnsupportedSignals(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		sig  syscall.Signal
+	}{
+		{name: "HUP", sig: syscall.SIGHUP},
+		{name: "INT", sig: syscall.SIGINT},
+		{name: "QUIT", sig: syscall.SIGQUIT},
+		{name: "USR1", sig: syscall.SIGUSR1},
+		{name: "USR2", sig: syscall.SIGUSR2},
+		{name: "CONT", sig: syscall.SIGCONT},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var calls atomic.Int64
+			reader := &Reader{procRoot: t.TempDir(), kill: func(int, syscall.Signal) error {
+				calls.Add(1)
+
+				return nil
+			}}
+			err := reader.Signal(t.Context(), 42, tc.sig, 0, NewSignalPolicy([]string{"sleep"}))
+			if !errors.Is(err, ErrSignalUnsupported) {
+				t.Fatalf("Signal(%v) = %v, want ErrSignalUnsupported", tc.sig, err)
+			}
+			if got := calls.Load(); got != 0 {
+				t.Errorf("kill calls = %d, want 0: процесс не должен быть тронут", got)
+			}
+		})
+	}
+}
+
+// TestSignalPermission проверяет маппинг EPERM ядра в ErrSignalPermission,
+// а не проброс сырой ошибки syscall.
+func TestSignalPermission(t *testing.T) {
+	t.Parallel()
+
+	tree := newProcTree(t)
+	tree.writeProcess(t, process{pid: 42, name: "sleep", args: []string{"sleep"}, state: "S"})
+
+	reader := &Reader{procRoot: tree.root, kill: func(int, syscall.Signal) error {
+		return syscall.EPERM
+	}}
+	err := reader.Signal(t.Context(), 42, syscall.SIGTERM, 0, NewSignalPolicy([]string{"sleep"}))
+	if !errors.Is(err, ErrSignalPermission) {
+		t.Fatalf("Signal() = %v, want ErrSignalPermission", err)
+	}
+}
+
+// TestSignalCanceledContext проверяет, что отменённый ctx останавливает
+// сигнальный путь до kill: шов не вызывается, возвращается отмена.
+func TestSignalCanceledContext(t *testing.T) {
+	t.Parallel()
+
+	tree := newProcTree(t)
+	tree.writeProcess(t, process{pid: 42, name: "sleep", args: []string{"sleep"}, state: "S"})
+
+	var calls atomic.Int64
+	reader := &Reader{procRoot: tree.root, kill: func(int, syscall.Signal) error {
+		calls.Add(1)
+
+		return nil
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := reader.Signal(ctx, 42, syscall.SIGTERM, 0, NewSignalPolicy([]string{"sleep"}))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Signal(canceled ctx) = %v, want context.Canceled", err)
+	}
+	if got := calls.Load(); got != 0 {
+		t.Errorf("kill calls = %d, want 0: отмена должна быть до сигнала", got)
+	}
+}

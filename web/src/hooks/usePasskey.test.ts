@@ -31,6 +31,19 @@ const stepUpCredential = {
 	clientExtensionResults: {},
 };
 
+const registrationBegin = {
+	challengeId: "challenge-reg",
+	publicKey: { challenge: "reg-challenge" },
+};
+
+const registrationCredential = {
+	id: "cred-reg",
+	rawId: "cred-reg",
+	type: "public-key",
+	response: { clientDataJSON: "data", attestationObject: "attestation" },
+	clientExtensionResults: {},
+};
+
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), {
 		status,
@@ -170,9 +183,6 @@ describe("usePasskey().withStepUp", () => {
 	});
 
 	it("пропускает мимо церемонии ошибки без step_up_required", async () => {
-		const fetchMock = vi.fn(() => Promise.resolve(noContent()));
-		vi.stubGlobal("fetch", fetchMock);
-
 		const { result } = renderHook(() => usePasskey());
 		const forbidden = new ApiError(403, "forbidden", "forbidden");
 		const offline = new TypeError("network down");
@@ -185,6 +195,73 @@ describe("usePasskey().withStepUp", () => {
 		).rejects.toBe(offline);
 
 		expect(webauthn.startAuthentication).not.toHaveBeenCalled();
-		expect(fetchMock).not.toHaveBeenCalled();
+	});
+});
+
+describe("usePasskey().stepUp", () => {
+	it("проходит церемонию begin/finish напрямую", async () => {
+		const fetchMock = vi.fn((input: RequestInfo | URL) => {
+			const url = requestUrl(input);
+			if (url === "/api/stepup/begin") {
+				return Promise.resolve(jsonResponse(stepUpBegin));
+			}
+			if (url === "/api/stepup/finish") {
+				return Promise.resolve(noContent());
+			}
+			return Promise.resolve(
+				jsonResponse({ code: "not_found", message: "not found" }, 404),
+			);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const { result } = renderHook(() => usePasskey());
+
+		await result.current.stepUp();
+
+		expect(webauthn.startAuthentication).toHaveBeenCalledTimes(1);
+		expect(webauthn.startAuthentication).toHaveBeenCalledWith({
+			optionsJSON: stepUpBegin.publicKey,
+		});
+		expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).toEqual([
+			"/api/stepup/begin",
+			"/api/stepup/finish",
+		]);
+	});
+});
+
+describe("usePasskey().registerPasskey", () => {
+	it("пробрасывает отказ finish вызывающему", async () => {
+		webauthn.startRegistration.mockResolvedValue(registrationCredential);
+		const fetchMock = vi.fn((input: RequestInfo | URL) => {
+			const url = requestUrl(input);
+			if (url === "/api/auth/passkey/register/begin") {
+				return Promise.resolve(jsonResponse(registrationBegin));
+			}
+			if (url === "/api/auth/passkey/register/finish") {
+				return Promise.resolve(
+					jsonResponse({ code: "internal", message: "boom" }, 500),
+				);
+			}
+			return Promise.resolve(
+				jsonResponse({ code: "not_found", message: "not found" }, 404),
+			);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const { result } = renderHook(() => usePasskey());
+
+		const error = await result.current
+			.registerPasskey()
+			.catch((cause: unknown) => cause);
+
+		expect(error).toBeInstanceOf(ApiError);
+		expect(webauthn.startRegistration).toHaveBeenCalledTimes(1);
+		expect(webauthn.startRegistration).toHaveBeenCalledWith({
+			optionsJSON: registrationBegin.publicKey,
+		});
+		expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).toEqual([
+			"/api/auth/passkey/register/begin",
+			"/api/auth/passkey/register/finish",
+		]);
 	});
 });

@@ -137,6 +137,63 @@ describe("ScriptForm", () => {
 		);
 	});
 
+	it("в режиме редактирования отправляет полный payload без потерь", async () => {
+		filesFetch();
+		const onSubmit = vi.fn().mockResolvedValue(undefined);
+		render(
+			<ScriptForm
+				initial={editInitial}
+				submitLabel="Сохранить"
+				onSubmit={onSubmit}
+			/>,
+		);
+
+		fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+		await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+		expect(onSubmit).toHaveBeenCalledWith(editInitial);
+		expect(await screen.findByRole("status")).toHaveTextContent("Сохранено");
+	});
+
+	it("требует положительный таймаут в секундах", async () => {
+		filesFetch();
+		const onSubmit = vi.fn().mockResolvedValue(undefined);
+		render(<ScriptForm submitLabel="Сохранить" onSubmit={onSubmit} />);
+		await screen.findByRole("option", { name: "backup.sh" });
+
+		fillNameAndFile("Бэкап");
+		fireEvent.change(screen.getByLabelText("Таймаут, секунд"), {
+			target: { value: "0" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Таймаут должен быть положительным числом секунд",
+		);
+		expect(onSubmit).not.toHaveBeenCalled();
+	});
+
+	it("не отправляет форму без сети", async () => {
+		Object.defineProperty(navigator, "onLine", {
+			configurable: true,
+			get: () => false,
+		});
+		try {
+			filesFetch();
+			const onSubmit = vi.fn().mockResolvedValue(undefined);
+			render(<ScriptForm submitLabel="Сохранить" onSubmit={onSubmit} />);
+			await screen.findByRole("option", { name: "backup.sh" });
+
+			fillNameAndFile("Бэкап");
+			fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+
+			expect(onSubmit).not.toHaveBeenCalled();
+			expect(screen.queryByRole("alert")).toBeNull();
+			expect(screen.queryByRole("status")).toBeNull();
+		} finally {
+			Reflect.deleteProperty(navigator, "onLine");
+		}
+	});
 	it("показывает подсказку про passkey вместо общей ошибки", async () => {
 		filesFetch();
 		const onSubmit = vi
