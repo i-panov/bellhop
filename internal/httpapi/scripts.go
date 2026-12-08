@@ -66,6 +66,9 @@ type runRegistry struct {
 	active  map[int64]activeRunEntry
 	cancels map[int64]context.CancelFunc
 	done    map[int64]chan struct{}
+	// stopping запрещает новые запуски: выставляется CancelRuns при
+	// остановке сервиса, старты после него отклоняются not_active.
+	stopping bool
 }
 
 // scriptPatch — поля скрипта, которые можно изменить; nil означает «не менять».
@@ -140,16 +143,6 @@ func (reg *runRegistry) finished(runID int64) (<-chan struct{}, bool) {
 	return done, found
 }
 
-// activeRun сообщает ID запуска, занимающего скрипт.
-func (reg *runRegistry) activeRun(scriptID int64) (int64, bool) {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-
-	entry, found := reg.active[scriptID]
-
-	return entry.runID, found
-}
-
 // snapshot копирует отмены и каналы завершения под мьютексом, чтобы ожидание
 // не держало блокировку.
 func (reg *runRegistry) snapshot() ([]context.CancelFunc, []<-chan struct{}) {
@@ -171,6 +164,9 @@ func (reg *runRegistry) snapshot() ([]context.CancelFunc, []<-chan struct{}) {
 // CancelRuns отменяет все активные запуски. Вызывается при остановке сервиса,
 // чтобы процессы получили Kill, а их итог успел попасть в базу.
 func (srv *Server) CancelRuns(ctx context.Context) {
+	srv.runs.mu.Lock()
+	srv.runs.stopping = true
+	srv.runs.mu.Unlock()
 	cancels, _ := srv.runs.snapshot()
 	for _, cancel := range cancels {
 		cancel()
@@ -222,7 +218,7 @@ func (srv *Server) handleScriptsList(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleScriptFiles отдаёт список исполняемых файлов в папке скриптов.
-func (srv *Server) handleScriptFiles(w http.ResponseWriter, r *http.Request) {
+func (srv *Server) handleScriptFiles(w http.ResponseWriter, _ *http.Request) {
 	list, err := srv.deps.Registry.ListFiles()
 	if err != nil {
 		srv.writeInternalError(w, "list script files", err)
@@ -309,8 +305,14 @@ func (srv *Server) handleScriptDelete(w http.ResponseWriter, r *http.Request) {
 	if !srv.requireStepUp(w, r) {
 		return
 	}
-	if runID, busy := srv.runs.activeRun(id); busy {
-		srv.writeJSON(w, http.StatusConflict, runConflictBody{Code: "script_running", RunID: runID})
+	// Критическая секция удаления под мьютексом реестра: проверка занятости и
+	// удаление записи сериализованы со startRun, иначе стартовавший между ними
+	// запуск оставит процесс-призрак. Вызовы базы под мьютексом осознанны:
+	// удаление редко, блокировка короткая.
+	srv.runs.mu.Lock()
+	defer srv.runs.mu.Unlock()
+	if entry, found := srv.runs.active[id]; found {
+		srv.writeJSON(w, http.StatusConflict, runConflictBody{Code: "script_running", RunID: entry.runID})
 
 		return
 	}
@@ -368,6 +370,12 @@ func (srv *Server) startRun(w http.ResponseWriter, r *http.Request, script scrip
 		return
 	}
 	srv.runs.mu.Lock()
+	if srv.runs.stopping {
+		srv.runs.mu.Unlock()
+		srv.writeJSON(w, http.StatusConflict, runConflictBody{Code: "not_active"})
+
+		return
+	}
 	if activeID, found := srv.runs.active[script.ID]; found {
 		srv.runs.mu.Unlock()
 		srv.writeJSON(w, http.StatusConflict, runConflictBody{Code: "already_running", RunID: activeID.runID})
@@ -423,6 +431,7 @@ func (srv *Server) executeRun(
 	script scripts.Script,
 	startedAt time.Time,
 ) {
+
 	defer cancel()
 	defer srv.runs.finish(script.ID, runID)
 

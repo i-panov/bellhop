@@ -1036,6 +1036,59 @@ func TestTailLines(t *testing.T) {
 
 // TestFinishedRunPrunesHistory проверяет, что завершённый запуск просит
 // владельца подрезать историю не чаще заданного периода.
+
+// TestScriptDeleteRacesStart проверяет сериализацию удаления и старта:
+// конкурентные delete/start не оставляют процесс-призрак (active-запись без
+// строки скрипта в базе) — либо delete получает script_running, либо start
+// упирается в отсутствие записи, но не оба успешно. Запуск заблокирован
+// gate, поэтому оба успеха означают потерю сериализации, а не быстрый финиш.
+func TestScriptDeleteRacesStart(t *testing.T) {
+	t.Parallel()
+
+	for i := range 50 {
+		gate := make(chan struct{})
+		srv, st, _ := newScriptServer(t, &fakeExecutor{gate: gate})
+		script := seedScript(t, st, "RaceDelete")
+		handler := srv.Handler()
+		scriptPath := "/api/scripts/" + strconv.FormatInt(script.ID, 10)
+
+		start := make(chan struct{})
+		var runRec, delRec *httptest.ResponseRecorder
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			runRec = doScriptRequest(t, handler, http.MethodPost, scriptPath+"/run", "")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			delRec = doScriptRequest(t, handler, http.MethodDelete, scriptPath, "")
+		}()
+		close(start)
+		wg.Wait()
+
+		runOK := runRec.Code == http.StatusAccepted
+		delOK := delRec.Code == http.StatusNoContent
+		if runOK && delOK {
+			srv.runs.mu.Lock()
+			_, busy := srv.runs.active[script.ID]
+			srv.runs.mu.Unlock()
+			_, err := st.GetScript(t.Context(), script.ID)
+			close(gate)
+			if busy && errors.Is(err, errs.ErrNotFound) {
+				t.Fatalf("призрак запуска (итерация %d): active-запись без строки скрипта", i)
+			}
+			t.Fatalf("delete и start оба успешны (итерация %d): run=%d delete=%d", i, runRec.Code, delRec.Code)
+		}
+		close(gate)
+		if runOK {
+			waitRunFree(t, srv, script.ID)
+		}
+	}
+}
+
 func TestFinishedRunPrunesHistory(t *testing.T) {
 	t.Parallel()
 
@@ -1051,5 +1104,42 @@ func TestFinishedRunPrunesHistory(t *testing.T) {
 	case <-pruned:
 	case <-time.After(2 * time.Second):
 		t.Fatal("finished run did not trigger history pruning")
+	}
+}
+
+// TestStartRunAfterCancelRuns новый запуск после остановки приёма
+// отклоняется кодом not_active, призраков running не остаётся.
+func TestStartRunAfterCancelRuns(t *testing.T) {
+	t.Parallel()
+
+	srv, st, _ := newScriptServer(t, &fakeExecutor{})
+	script := seedScript(t, st, "NoNewAfterStop")
+
+	srv.CancelRuns(t.Context())
+
+	rec := doScriptRequest(t, srv.Handler(), http.MethodPost,
+		"/api/scripts/"+strconv.FormatInt(script.ID, 10)+"/run", "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("run after CancelRuns status = %d, want 409: %s", rec.Code, rec.Body)
+	}
+	if code := decodeScriptBody[runConflictBody](t, rec).Code; code != "not_active" {
+		t.Fatalf("code = %q, want not_active", code)
+	}
+
+	// Призраков running не остаётся: ни записи в реестре, ни строк в базе.
+	srv.runs.mu.Lock()
+	_, busy := srv.runs.active[script.ID]
+	srv.runs.mu.Unlock()
+	if busy {
+		t.Fatal("реестр содержит active-запись после отклонённого запуска")
+	}
+	runs, err := st.ListRuns(t.Context(), script.ID, 10)
+	if err != nil {
+		t.Fatalf("list runs: %v", err)
+	}
+	for _, run := range runs {
+		if run.Status == scripts.StatusRunning {
+			t.Fatalf("призрак running в базе: %+v", run)
+		}
 	}
 }
