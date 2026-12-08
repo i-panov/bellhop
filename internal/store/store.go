@@ -216,7 +216,7 @@ func (st *Store) migrate(ctx context.Context) error {
 		return err
 	}
 	if version > schemaVersion {
-		return fmt.Errorf("database schema version %d is newer than supported %d", version, schemaVersion)
+		return fmt.Errorf("%w: database schema version %d is newer than supported %d", errs.ErrInvalid, version, schemaVersion)
 	}
 	if version == schemaVersion {
 		return nil

@@ -73,6 +73,7 @@ func pruneLoop(
 	table string,
 	logger *slog.Logger,
 ) {
+
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -113,6 +114,7 @@ func pruneTiersWith(
 	table string,
 	logger *slog.Logger,
 ) {
+
 	if logger == nil {
 		logger = slog.Default()
 	}

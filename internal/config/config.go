@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -76,6 +77,53 @@ const (
 	defaultMetricsRetention1h  = 17520 * time.Hour
 )
 
+// runFileConfig — секция run YAML-схемы: окружение запуска скриптов.
+type runFileConfig struct {
+	Path        *string `yaml:"path"`
+	Home        *string `yaml:"home"`
+	LogMaxBytes *int64  `yaml:"log_max_bytes"`
+}
+
+// authFileConfig — секция auth YAML-схемы: сроки жизни токенов.
+type authFileConfig struct {
+	PairTTL    *string `yaml:"pair_ttl"`
+	SessionTTL *string `yaml:"session_ttl"`
+	StepUpTTL  *string `yaml:"stepup_ttl"`
+}
+
+// metricsRetentionFileConfig — секция metrics.retention: сроки хранения
+// истории метрик по разрешениям.
+type metricsRetentionFileConfig struct {
+	TenSeconds *string `yaml:"ten_seconds"`
+	OneMinute  *string `yaml:"one_minute"`
+	TenMinutes *string `yaml:"ten_minutes"`
+	OneHour    *string `yaml:"one_hour"`
+}
+
+// metricsFileConfig — секция metrics YAML-схемы: интервал сбора и хранение.
+type metricsFileConfig struct {
+	Interval  *string                     `yaml:"interval"`
+	Retention *metricsRetentionFileConfig `yaml:"retention"`
+}
+
+// smartFileConfig — секция sensors.smart: подписи накопителей.
+type smartFileConfig struct {
+	Labels map[string]string `yaml:"labels"`
+}
+
+// sensorsFileConfig — секция sensors YAML-схемы: сбор датчиков.
+type sensorsFileConfig struct {
+	Enabled      *bool            `yaml:"enabled"`
+	SMARTEnabled *bool            `yaml:"smart_enabled"`
+	PingTargets  []string         `yaml:"ping_targets"`
+	Smart        *smartFileConfig `yaml:"smart"`
+}
+
+// processesFileConfig — секция processes YAML-схемы: управление процессами.
+type processesFileConfig struct {
+	Killable []string `yaml:"killable"`
+}
+
 // fileConfig — YAML-схема. Указатели позволяют отличить «не задано» от
 // нулевого значения и подставить дефолт.
 type fileConfig struct {
@@ -86,40 +134,11 @@ type fileConfig struct {
 	DockerHost *string `yaml:"docker_host"`
 	TrustProxy *bool   `yaml:"trust_proxy"`
 
-	Run *struct {
-		Path        *string `yaml:"path"`
-		Home        *string `yaml:"home"`
-		LogMaxBytes *int64  `yaml:"log_max_bytes"`
-	} `yaml:"run"`
-
-	Auth *struct {
-		PairTTL    *string `yaml:"pair_ttl"`
-		SessionTTL *string `yaml:"session_ttl"`
-		StepUpTTL  *string `yaml:"stepup_ttl"`
-	} `yaml:"auth"`
-
-	Metrics *struct {
-		Interval  *string `yaml:"interval"`
-		Retention *struct {
-			TenSeconds *string `yaml:"ten_seconds"`
-			OneMinute  *string `yaml:"one_minute"`
-			TenMinutes *string `yaml:"ten_minutes"`
-			OneHour    *string `yaml:"one_hour"`
-		} `yaml:"retention"`
-	} `yaml:"metrics"`
-
-	Sensors *struct {
-		Enabled      *bool    `yaml:"enabled"`
-		SMARTEnabled *bool    `yaml:"smart_enabled"`
-		PingTargets  []string `yaml:"ping_targets"`
-		Smart        *struct {
-			Labels map[string]string `yaml:"labels"`
-		} `yaml:"smart"`
-	} `yaml:"sensors"`
-
-	Processes *struct {
-		Killable []string `yaml:"killable"`
-	} `yaml:"processes"`
+	Run       *runFileConfig       `yaml:"run"`
+	Auth      *authFileConfig      `yaml:"auth"`
+	Metrics   *metricsFileConfig   `yaml:"metrics"`
+	Sensors   *sensorsFileConfig   `yaml:"sensors"`
+	Processes *processesFileConfig `yaml:"processes"`
 }
 
 // Load читает YAML-конфиг и проверяет его. Пустой path означает DefaultPath.
@@ -167,58 +186,15 @@ func Load(path string) (Config, error) {
 	overrideString(&cfg.DockerHost, raw.DockerHost)
 	overrideBool(&cfg.TrustProxy, raw.TrustProxy)
 
-	if raw.Run != nil {
-		overrideString(&cfg.RunPath, raw.Run.Path)
-		overrideString(&cfg.RunHome, raw.Run.Home)
-		if raw.Run.LogMaxBytes != nil {
-			cfg.RunLogMax = *raw.Run.LogMaxBytes
-		}
+	applyRun(&cfg, raw.Run)
+	if err := applyAuth(&cfg, raw.Auth); err != nil {
+		return Config{}, err
 	}
-	if raw.Auth != nil {
-		if err := overrideDuration(&cfg.PairTTL, raw.Auth.PairTTL, "auth.pair_ttl"); err != nil {
-			return Config{}, err
-		}
-		if err := overrideDuration(&cfg.SessionTTL, raw.Auth.SessionTTL, "auth.session_ttl"); err != nil {
-			return Config{}, err
-		}
-		if err := overrideDuration(&cfg.StepUpTTL, raw.Auth.StepUpTTL, "auth.stepup_ttl"); err != nil {
-			return Config{}, err
-		}
+	if err := applyMetrics(&cfg, raw.Metrics); err != nil {
+		return Config{}, err
 	}
-	if raw.Metrics != nil {
-		if err := overrideDuration(&cfg.MetricsInterval, raw.Metrics.Interval, "metrics.interval"); err != nil {
-			return Config{}, err
-		}
-		if raw.Metrics.Retention != nil {
-			retention := raw.Metrics.Retention
-			if err := overrideDuration(&cfg.MetricsRetention10s, retention.TenSeconds, "metrics.retention.ten_seconds"); err != nil {
-				return Config{}, err
-			}
-			if err := overrideDuration(&cfg.MetricsRetention1m, retention.OneMinute, "metrics.retention.one_minute"); err != nil {
-				return Config{}, err
-			}
-			if err := overrideDuration(&cfg.MetricsRetention10m, retention.TenMinutes, "metrics.retention.ten_minutes"); err != nil {
-				return Config{}, err
-			}
-			if err := overrideDuration(&cfg.MetricsRetention1h, retention.OneHour, "metrics.retention.one_hour"); err != nil {
-				return Config{}, err
-			}
-		}
-	}
-	if raw.Sensors != nil {
-		overrideBool(&cfg.SensorsEnabled, raw.Sensors.Enabled)
-		overrideBool(&cfg.SMARTEnabled, raw.Sensors.SMARTEnabled)
-		cfg.PingTargets = append([]string(nil), raw.Sensors.PingTargets...)
-		if raw.Sensors.Smart != nil {
-			cfg.SMARTLabels = make(map[string]string, len(raw.Sensors.Smart.Labels))
-			for key, value := range raw.Sensors.Smart.Labels {
-				cfg.SMARTLabels[key] = value
-			}
-		}
-	}
-	if raw.Processes != nil {
-		cfg.KillableProcs = append([]string(nil), raw.Processes.Killable...)
-	}
+	applySensors(&cfg, raw.Sensors)
+	applyProcesses(&cfg, raw.Processes)
 
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
@@ -227,13 +203,90 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
-func overrideString(target *string, value *string) {
+// applyRun переносит секцию run YAML-схемы в готовый конфиг.
+func applyRun(cfg *Config, section *runFileConfig) {
+	if section == nil {
+		return
+	}
+	overrideString(&cfg.RunPath, section.Path)
+	overrideString(&cfg.RunHome, section.Home)
+	if section.LogMaxBytes != nil {
+		cfg.RunLogMax = *section.LogMaxBytes
+	}
+}
+
+// applyAuth переносит секцию auth YAML-схемы в готовый конфиг.
+func applyAuth(cfg *Config, section *authFileConfig) error {
+	if section == nil {
+		return nil
+	}
+	if err := overrideDuration(&cfg.PairTTL, section.PairTTL, "auth.pair_ttl"); err != nil {
+		return err
+	}
+	if err := overrideDuration(&cfg.SessionTTL, section.SessionTTL, "auth.session_ttl"); err != nil {
+		return err
+	}
+	return overrideDuration(&cfg.StepUpTTL, section.StepUpTTL, "auth.stepup_ttl")
+}
+
+// applyMetrics переносит секцию metrics YAML-схемы в готовый конфиг.
+func applyMetrics(cfg *Config, section *metricsFileConfig) error {
+	if section == nil {
+		return nil
+	}
+	if err := overrideDuration(&cfg.MetricsInterval, section.Interval, "metrics.interval"); err != nil {
+		return err
+	}
+
+	return applyMetricsRetention(cfg, section.Retention)
+}
+
+// applyMetricsRetention переносит сроки хранения истории метрик в готовый конфиг.
+func applyMetricsRetention(cfg *Config, retention *metricsRetentionFileConfig) error {
+	if retention == nil {
+		return nil
+	}
+	if err := overrideDuration(&cfg.MetricsRetention10s, retention.TenSeconds, "metrics.retention.ten_seconds"); err != nil {
+		return err
+	}
+	if err := overrideDuration(&cfg.MetricsRetention1m, retention.OneMinute, "metrics.retention.one_minute"); err != nil {
+		return err
+	}
+	if err := overrideDuration(&cfg.MetricsRetention10m, retention.TenMinutes, "metrics.retention.ten_minutes"); err != nil {
+		return err
+	}
+	return overrideDuration(&cfg.MetricsRetention1h, retention.OneHour, "metrics.retention.one_hour")
+}
+
+// applySensors переносит секцию sensors YAML-схемы в готовый конфиг.
+func applySensors(cfg *Config, section *sensorsFileConfig) {
+	if section == nil {
+		return
+	}
+	overrideBool(&cfg.SensorsEnabled, section.Enabled)
+	overrideBool(&cfg.SMARTEnabled, section.SMARTEnabled)
+	cfg.PingTargets = append([]string(nil), section.PingTargets...)
+	if section.Smart != nil {
+		cfg.SMARTLabels = make(map[string]string, len(section.Smart.Labels))
+		maps.Copy(cfg.SMARTLabels, section.Smart.Labels)
+	}
+}
+
+// applyProcesses переносит секцию processes YAML-схемы в готовый конфиг.
+func applyProcesses(cfg *Config, section *processesFileConfig) {
+	if section == nil {
+		return
+	}
+	cfg.KillableProcs = append([]string(nil), section.Killable...)
+}
+
+func overrideString(target, value *string) {
 	if value != nil {
 		*target = *value
 	}
 }
 
-func overrideBool(target *bool, value *bool) {
+func overrideBool(target, value *bool) {
 	if value != nil {
 		*target = *value
 	}
@@ -266,6 +319,34 @@ func (cfg *Config) MetricsTiers() []metrics.TierRetention {
 }
 
 func (cfg *Config) validate() error {
+	if err := cfg.validatePublicURL(); err != nil {
+		return err
+	}
+	if err := cfg.validateAuth(); err != nil {
+		return err
+	}
+	if err := cfg.validateRun(); err != nil {
+		return err
+	}
+	if err := cfg.validateMetrics(); err != nil {
+		return err
+	}
+	if err := cfg.validatePingTargets(); err != nil {
+		return err
+	}
+	if err := cfg.validateDirs(); err != nil {
+		return err
+	}
+	if err := cfg.validateSMARTLabels(); err != nil {
+		return err
+	}
+
+	return cfg.validateKillableProcs()
+}
+
+// validatePublicURL проверяет публичный адрес панели и включает локальный
+// режим для loopback-хостов по http.
+func (cfg *Config) validatePublicURL() error {
 	if cfg.PublicURL == "" {
 		return fmt.Errorf("%w: public_url is required", errs.ErrInvalid)
 	}
@@ -293,6 +374,12 @@ func (cfg *Config) validate() error {
 		}
 		cfg.LocalMode = true
 	}
+
+	return nil
+}
+
+// validateAuth проверяет сроки жизни токенов пейринга, сессии и step-up окна.
+func (cfg *Config) validateAuth() error {
 	if cfg.PairTTL <= 0 {
 		return fmt.Errorf("%w: auth.pair_ttl must be positive, got %v", errs.ErrInvalid, cfg.PairTTL)
 	}
@@ -302,19 +389,31 @@ func (cfg *Config) validate() error {
 	if cfg.StepUpTTL <= 0 {
 		return fmt.Errorf("%w: auth.stepup_ttl must be positive, got %v", errs.ErrInvalid, cfg.StepUpTTL)
 	}
+
+	return nil
+}
+
+// validateRun проверяет лимит размера лога запуска скриптов.
+func (cfg *Config) validateRun() error {
 	if cfg.RunLogMax <= 0 {
 		return fmt.Errorf("%w: run.log_max_bytes must be a positive number of bytes, got %d", errs.ErrInvalid, cfg.RunLogMax)
 	}
+
+	return nil
+}
+
+// validateMetrics проверяет интервал сбора и сроки хранения истории метрик.
+func (cfg *Config) validateMetrics() error {
 	if !metrics.ValidIntervalDuration(cfg.MetricsInterval) {
 		return fmt.Errorf("%w: metrics.interval must be one of 2s, 5s, 10s, 30s, 60s, got %v",
 			errs.ErrInvalid, cfg.MetricsInterval)
 	}
-	if err := cfg.validateMetricRetention(); err != nil {
-		return err
-	}
-	if err := cfg.validatePingTargets(); err != nil {
-		return err
-	}
+
+	return cfg.validateMetricRetention()
+}
+
+// validateDirs проверяет каталог скриптов, каталог данных и домашний каталог запусков.
+func (cfg *Config) validateDirs() error {
 	if cfg.ScriptsDir == "" {
 		return fmt.Errorf("%w: scripts_dir is required", errs.ErrInvalid)
 	}
@@ -327,9 +426,13 @@ func (cfg *Config) validate() error {
 	if err := requireAbs("data_dir", cfg.DataDir); err != nil {
 		return err
 	}
-	if err := requireAbs("run.home", cfg.RunHome); err != nil {
-		return err
-	}
+
+	return requireAbs("run.home", cfg.RunHome)
+}
+
+// validateSMARTLabels проверяет подписи накопителей: ключи непустые и без
+// NUL, значения непустые.
+func (cfg *Config) validateSMARTLabels() error {
 	for key, label := range cfg.SMARTLabels {
 		if strings.TrimSpace(key) == "" {
 			return fmt.Errorf("%w: sensors.smart.labels has an empty device key", errs.ErrInvalid)
@@ -341,6 +444,13 @@ func (cfg *Config) validate() error {
 			return fmt.Errorf("%w: sensors.smart.labels[%q] is empty", errs.ErrInvalid, key)
 		}
 	}
+
+	return nil
+}
+
+// validateKillableProcs проверяет allowlist процессов: записи непустые, без
+// NUL и шаблонов.
+func (cfg *Config) validateKillableProcs() error {
 	for _, proc := range cfg.KillableProcs {
 		if strings.TrimSpace(proc) == "" {
 			return fmt.Errorf("%w: processes.killable contains an empty entry", errs.ErrInvalid)

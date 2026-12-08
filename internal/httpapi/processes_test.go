@@ -209,6 +209,7 @@ func (stub *stubSignaler) Signal(
 	startTicks uint64,
 	_ procs.SignalPolicy,
 ) error {
+
 	stub.calls++
 	stub.pid = pid
 	stub.sig = sig

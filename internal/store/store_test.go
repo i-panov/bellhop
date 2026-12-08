@@ -808,7 +808,7 @@ func TestMigrateDropsScriptWorkdirAndEnvFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open old db: %v", err)
 	}
-	_, err = db.Exec(`CREATE TABLE scripts (
+	_, err = db.ExecContext(t.Context(), `CREATE TABLE scripts (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		name TEXT NOT NULL,
 		description TEXT NOT NULL DEFAULT '',
@@ -845,12 +845,12 @@ func TestMigrateDropsScriptWorkdirAndEnvFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen db: %v", err)
 	}
-	defer check.Close() //nolint:errcheck // read-only проверка схемы
+	defer check.Close()
 	rows, err := check.QueryContext(t.Context(), `SELECT name FROM pragma_table_info('scripts')`)
 	if err != nil {
 		t.Fatalf("read columns: %v", err)
 	}
-	defer rows.Close() //nolint:errcheck // read-only проверка схемы
+	defer rows.Close()
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {

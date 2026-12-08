@@ -132,7 +132,7 @@ func TestMigrateAddsCredentialBackupFlags(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open old db: %v", err)
 	}
-	_, err = db.Exec(`CREATE TABLE webauthn_credentials (
+	_, err = db.ExecContext(t.Context(), `CREATE TABLE webauthn_credentials (
 		id INTEGER PRIMARY KEY AUTOINCREMENT,
 		device_id INTEGER NOT NULL,
 		credential_id BLOB NOT NULL UNIQUE,

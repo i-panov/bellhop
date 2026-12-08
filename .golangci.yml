@@ -248,6 +248,13 @@ linters:
       - linters:
           - gocritic
         text: "whyNoLint"
+      # Ключ auth.stepup_ttl заморожен ради совместимости существующих
+      # /etc/bellhop/config.yaml: правильное snake-имя было бы step_up_ttl,
+      # но строгая схема (KnownFields) отвергнет старые конфиги.
+      - linters:
+          - tagliatelle
+        path: internal/config/config\.go
+        text: "got 'stepup_ttl' want 'step_up_ttl'"
       - linters:
           - errcheck
           - ineffassign

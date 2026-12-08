@@ -138,20 +138,22 @@ func (r *Runner) Run(ctx context.Context, script Script, onLine func(string)) (R
 // осиротевшим, если сервис упадёт до завершения запуска.
 func (r *Runner) RunWithLogPath(
 	ctx context.Context,
-	script Script,
+	script Script, //nolint:gocritic // контракт: Script по значению.
 	onLine func(string),
 	onLogPath func(string),
 ) (Run, error) {
+
 	return r.run(ctx, script, onLine, onLogPath)
 }
 
 // run — общая реализация Run и RunWithLogPath.
 func (r *Runner) run(
 	ctx context.Context,
-	script Script,
+	script Script, //nolint:gocritic // контракт: Script по значению.
 	onLine func(string),
 	onLogPath func(string),
-) (Run, error) { //nolint:gocritic // контракт: Script по значению.
+) (Run, error) {
+
 	if err := r.acquire(script.ID); err != nil {
 		return failedRun(&Run{ScriptID: script.ID, StartedAt: time.Now().UTC()}), err
 	}

@@ -306,6 +306,7 @@ func TestSensorsSmartAndPiFromRunner(t *testing.T) {
 	}
 	if smart[0].Label != "Система · SSD" || smart[0].Model != "SSP10 512GB" ||
 		smart[0].Kind != "ssd" || smart[0].Serial != "SER-1" {
+
 		t.Errorf("smart[0] metadata = %+v", smart[0])
 	}
 	if smart[1].Kind != "unknown" || smart[1].Model != "NVME-1" {

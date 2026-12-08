@@ -68,13 +68,13 @@ func (f *fakeWebAuthn) BeginLogin(user User, _ ...webauthn.LoginOption) (*protoc
 	challenge := protocol.URLEncodedBase64("login-challenge-0001")
 
 	return &protocol.CredentialAssertion{Response: protocol.PublicKeyCredentialRequestOptions{
-			Challenge:      challenge,
-			RelyingPartyID: testRPID,
-		}}, &webauthn.SessionData{
-			Challenge:      challenge.String(),
-			UserID:         user.ID,
-			RelyingPartyID: testRPID,
-		}, nil
+		Challenge:      challenge,
+		RelyingPartyID: testRPID,
+	}}, &webauthn.SessionData{
+		Challenge:      challenge.String(),
+		UserID:         user.ID,
+		RelyingPartyID: testRPID,
+	}, nil
 }
 
 // FinishLogin реализует WebAuthn.

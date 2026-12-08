@@ -98,7 +98,7 @@ func sensorSnapshotCollector(t *testing.T) *metrics.Sensors {
 	sensors.LookPath = func(name string) (string, error) {
 		return "/usr/bin/" + name, nil
 	}
-	sensors.Runner = func(name string, args ...string) ([]byte, error) {
+	sensors.Runner = func(name string, _ ...string) ([]byte, error) {
 		switch {
 		case name == "vcgencmd":
 			return []byte("throttled=0x0\n"), nil

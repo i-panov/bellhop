@@ -163,6 +163,7 @@ func seriesVisible(name string) bool {
 		mount = strings.TrimSuffix(mount, ".total_bytes")
 		if strings.Contains(mount, "/containerd-mount") ||
 			strings.Contains(mount, "/buildkit-mount") {
+
 			return false
 		}
 	}

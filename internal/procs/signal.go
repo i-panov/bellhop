@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -83,6 +84,7 @@ func (rd *Reader) Signal(
 	startTicks uint64,
 	policy SignalPolicy,
 ) error {
+
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("signal process: %w", err)
 	}
@@ -93,7 +95,7 @@ func (rd *Reader) Signal(
 		return ErrSignalUnsupported
 	}
 
-	dir := filepath.Join(rd.procRoot, fmt.Sprintf("%d", pid))
+	dir := filepath.Join(rd.procRoot, strconv.Itoa(pid))
 	stat, err := readStat(filepath.Join(dir, "stat"))
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -111,7 +113,12 @@ func (rd *Reader) Signal(
 		}
 		return fmt.Errorf("read process %d name: %w", pid, err)
 	}
-	exe, _ := os.Readlink(filepath.Join(dir, "exe"))
+	exe, err := os.Readlink(filepath.Join(dir, "exe"))
+	if err != nil {
+		// Ссылка exe может отсутствовать (короткоживущий процесс): тогда
+		// решение принимает Allows по comm.
+		exe = ""
+	}
 	if !policy.Allows(exe, comm) {
 		return ErrSignalNotAllowed
 	}

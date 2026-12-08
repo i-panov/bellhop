@@ -506,8 +506,7 @@ func execRunner(name string, args ...string) ([]byte, error) {
 	if err != nil {
 		// smartctl возвращает ненулевой код и при валидном выводе (например,
 		// при сработавшем атрибуте), поэтому stdout важнее кода возврата.
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			if name == "smartctl" && exitErr.ExitCode()&2 != 0 {
 				return output, errSmartStandby
 			}

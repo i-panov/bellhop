@@ -124,7 +124,8 @@ func averageSnapshot(bucket []Snapshot) Snapshot {
 		cpu, load1, load5, load15, temp, uptime                     float64
 		memTotal, memUsed, swapTotal, swapUsed, diskUsed, diskTotal float64
 	)
-	for _, snap := range bucket {
+	for i := range bucket {
+		snap := &bucket[i]
 		cpu += snap.CPU
 		load1 += snap.Load1
 		load5 += snap.Load5

@@ -271,8 +271,8 @@ func getHistoryBody(t *testing.T, srv *Server, query string) []byte {
 // countSince считает замеры, не старевшие cutoff.
 func countSince(snaps []metrics.Snapshot, cutoff time.Time) int {
 	count := 0
-	for _, snap := range snaps {
-		if !snap.At.Before(cutoff) {
+	for i := range snaps {
+		if !snaps[i].At.Before(cutoff) {
 			count++
 		}
 	}
