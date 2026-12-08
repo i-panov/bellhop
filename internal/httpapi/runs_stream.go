@@ -30,7 +30,7 @@ func (srv *Server) handleRunLog(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
-	if !logPathInDir(srv.deps.Runner.LogDir(), run.LogPath) {
+	if !scripts.IsPathInDir(srv.deps.Runner.LogDir(), run.LogPath) {
 		srv.writeError(w, http.StatusNotFound, "no_log", "log file is missing")
 
 		return
@@ -257,7 +257,7 @@ func (srv *Server) finalStatus(ctx context.Context, runID int64) (string, int) {
 // каталога логов: запись в базе не должна давать чтение произвольного файла.
 // Отсутствующий файл даёт пустой хвост.
 func tailLines(path, dir string, limit int, maxBytes int64) []string {
-	if limit <= 0 || !logPathInDir(dir, path) {
+	if limit <= 0 || !scripts.IsPathInDir(dir, path) {
 		return nil
 	}
 	// Нулевой кап означал бы пустое окно чтения: floor в 1 байт вместо паники.
@@ -317,15 +317,9 @@ func runTopic(id int64) string {
 	return topicRunPrefix + strconv.FormatInt(id, 10)
 }
 
-// logPathInDir проверяет, что путь лога абсолютен и лежит внутри каталога,
-// которым владеет раннер. Единая реализация — scripts.IsPathInDir.
-func logPathInDir(dir, path string) bool {
-	return scripts.IsPathInDir(dir, path)
-}
-
 // openLogFile открывает файл лога только для чтения, не переходя по симлинку
 // в последнем компоненте пути (O_NOFOLLOW, Linux): подменённый лог даёт
-// ошибку ELOOP вместо чужого содержимого. Путь уже проверен logPathInDir.
+// ошибку ELOOP вместо чужого содержимого. Путь уже проверен scripts.IsPathInDir.
 func openLogFile(path string) (*os.File, error) {
 	return os.OpenFile(filepath.Clean(path), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 }

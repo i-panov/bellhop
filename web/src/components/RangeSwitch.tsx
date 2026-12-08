@@ -1,3 +1,5 @@
+import type { KeyboardEvent } from "react";
+
 import type { MetricsRange } from "../hooks/useMetrics";
 
 type RangeOption = { value: MetricsRange; label: string };
@@ -19,24 +21,45 @@ export type RangeSwitchProps = {
 	onChange: (range: MetricsRange) => void;
 };
 
-// RangeSwitch — сегментированный переключатель диапазона истории. Табы не
-// управляют панелями, а меняют один и тот же график, поэтому роль tablist
-// с aria-selected достаточно.
+// RangeSwitch — взаимоисключающий переключатель диапазона истории, поэтому
+// радиогруппа, а не табы: таб-панелей здесь нет, меняется один и тот же
+// график. Стрелки гоняют выбор по кругу, Tab уходит из группы целиком.
 export function RangeSwitch({ range, onChange }: RangeSwitchProps) {
+	function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+		const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+		const backward = event.key === "ArrowLeft" || event.key === "ArrowUp";
+		if (!forward && !backward) {
+			return;
+		}
+		event.preventDefault();
+		const current = rangeOptions.findIndex((option) => option.value === range);
+		const delta = forward ? 1 : -1;
+		const next =
+			rangeOptions[
+				(current + delta + rangeOptions.length) % rangeOptions.length
+			];
+		onChange(next.value);
+		document.getElementById(`metrics-range-${next.value}`)?.focus();
+	}
+
 	return (
 		<div
-			role="tablist"
+			role="radiogroup"
 			aria-label="Диапазон графика"
+			onKeyDown={handleKeyDown}
 			className="flex gap-1 rounded-lg bg-slate-950/60 p-1 text-xs"
 		>
 			{rangeOptions.map((option) => {
 				const selected = option.value === range;
 				return (
+					// biome-ignore lint/a11y/useSemanticElements: сегментированный переключатель — кнопки с ролью radio в радиогруппе со стрелками; нативный input сломал бы стилизацию.
 					<button
 						key={option.value}
+						id={`metrics-range-${option.value}`}
 						type="button"
-						role="tab"
-						aria-selected={selected}
+						role="radio"
+						aria-checked={selected}
+						tabIndex={selected ? 0 : -1}
 						onClick={() => onChange(option.value)}
 						className={`rounded px-2 py-1 transition-colors ${
 							selected

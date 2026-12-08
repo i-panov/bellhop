@@ -314,12 +314,12 @@ describe("dashboard", () => {
 				{ at: point1h.at, value: point1h.cpu },
 			]),
 		);
-		expect(screen.getByRole("tab", { name: "1ч" })).toHaveAttribute(
-			"aria-selected",
+		expect(screen.getByRole("radio", { name: "1ч" })).toHaveAttribute(
+			"aria-checked",
 			"true",
 		);
 
-		fireEvent.click(screen.getByRole("tab", { name: "8ч" }));
+		fireEvent.click(screen.getByRole("radio", { name: "8ч" }));
 
 		await waitFor(() =>
 			expect(chartPoints("%")).toEqual([
@@ -329,14 +329,41 @@ describe("dashboard", () => {
 		expect(chartPoints("°C")).toEqual([
 			{ at: point8h.at, value: point8h.tempC },
 		]);
-		expect(screen.getByRole("tab", { name: "8ч" })).toHaveAttribute(
-			"aria-selected",
+		expect(screen.getByRole("radio", { name: "8ч" })).toHaveAttribute(
+			"aria-checked",
 			"true",
 		);
 		expect(historyCalls(fetchMock)).toEqual([
 			`${historyPrefix}1h`,
 			`${historyPrefix}8h`,
 		]);
+	});
+
+	it("moves the range with arrow keys", async () => {
+		const fetchMock = stubFetch(dashboardFetch());
+		await renderAt("/");
+
+		await screen.findByText("13%");
+
+		const group = await screen.findByRole("radiogroup", {
+			name: "Диапазон графика",
+		});
+		expect(screen.getByRole("radio", { name: "1ч" })).toHaveAttribute(
+			"aria-checked",
+			"true",
+		);
+
+		fireEvent.keyDown(group, { key: "ArrowRight" });
+
+		const by8h = screen.getByRole("radio", { name: "8ч" });
+		expect(by8h).toHaveAttribute("aria-checked", "true");
+		expect(by8h).toHaveFocus();
+		await waitFor(() =>
+			expect(historyCalls(fetchMock)).toEqual([
+				`${historyPrefix}1h`,
+				`${historyPrefix}8h`,
+			]),
+		);
 	});
 
 	it("shows the offline badge when connectivity flips", async () => {
@@ -412,7 +439,7 @@ describe("dashboard", () => {
 
 		expect(historyCalls(fetchMock)).toEqual([`${historyPrefix}1h`]);
 
-		fireEvent.click(screen.getByRole("tab", { name: "8ч" }));
+		fireEvent.click(screen.getByRole("radio", { name: "8ч" }));
 		await waitFor(() =>
 			expect(historyCalls(fetchMock)).toEqual([
 				`${historyPrefix}1h`,

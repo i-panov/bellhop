@@ -1,21 +1,13 @@
 package metrics
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
-	"os"
-	"path/filepath"
-	"slices"
-	"strconv"
+	"os/exec"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -80,71 +72,18 @@ type SensorSnapshot struct {
 	Pi           *PiState      `json:"pi,omitempty"`
 }
 
-// Периоды медленных коллекторов и пределы опроса.
 const (
 	// defaultSysRoot — корень sysfs.
 	defaultSysRoot = "/sys"
 	// defaultProcRoot — корень procfs.
 	defaultProcRoot = "/proc"
-	// defaultPingTimeout — ожидание ответа на один эхо-запрос.
-	defaultPingTimeout = 2 * time.Second
 	// pingInterval — период опроса целей ping.
 	pingInterval = 60 * time.Second
 	// piInterval — период опроса vcgencmd.
 	piInterval = 60 * time.Second
 	// smartInterval — период опроса SMART.
 	smartInterval = 5 * time.Minute
-	// hwmonTempMilli — делитель миллиградусов hwmon до градусов.
-	hwmonTempMilli = 1000
-	// pingTokenLen — длина случайной метки эха для сопоставления ответа.
-	pingTokenLen = 8
-	// icmpProtocol — номер протокола ICMP в ParseMessage.
-	icmpProtocol = 1
-	// MaxPingTargets — предел числа целей ping.
-	MaxPingTargets = 10
 )
-
-// realFilesystems — типы ФС, которые считаются настоящими дисками.
-var realFilesystems = map[string]bool{
-	"ext2":  true,
-	"ext3":  true,
-	"ext4":  true,
-	"xfs":   true,
-	"btrfs": true,
-	"f2fs":  true,
-	"vfat":  true,
-	"zfs":   true,
-}
-
-// Ошибки опроса: они позволяют отличить отказ окружения от потери пакетов.
-var (
-	// errPingUnavailable — сокет ICMP не открылся (нет прав или сети).
-	errPingUnavailable = errors.New("icmp socket unavailable")
-	// errPingResolve — имя цели не разрешилось в адрес.
-	errPingResolve = errors.New("resolve ping target")
-	// errPingReply — ответ на эхо не пришёл за отведённое время.
-	errPingReply = errors.New("ping reply timeout")
-	// errPingSocket — временный сбой сокета (например, EMFILE): это не повод
-	// считать ICMP недоступным и обрывать раунд.
-	errPingSocket = errors.New("icmp socket error")
-	// errSmartStandby — устройство в режиме ожидания: smartctl с -n standby
-	// не раскручивает диск и возвращает код с битом 2.
-	errSmartStandby = errors.New("smart device is in standby")
-)
-
-// netCounters — счётчики байтов одного интерфейса из /proc/net/dev.
-type netCounters struct {
-	name string
-	rx   uint64
-	tx   uint64
-}
-
-// mountEntry — строка /proc/mounts с точкой монтирования и типом ФС.
-type mountEntry struct {
-	device string
-	mount  string
-	fstype string
-}
 
 // Sensors собирает температуры, сеть, диски, ping, SMART и состояние Pi.
 // Источники и внешние команды подменяемы, поэтому коллектор тестируется без
@@ -263,23 +202,18 @@ func (s *Sensors) RunFast(ctx context.Context, interval func() time.Duration) {
 	}
 }
 
-// DrainCollected отдаёт накопленные RunFast наблюдения и очищает буфер.
-func (s *Sensors) DrainCollected() []Observation {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.collected) == 0 {
-		return nil
-	}
-	observations := mergeObservations(s.collected)
-	s.collected = nil
-
-	return observations
+// RunPeriodic опрашивает медленные источники до отмены ctx: ping и vcgencmd
+// раз в минуту, SMART раз в пять минут. У каждого источника свои горутина и
+// таймер: зависший smartctl не задерживает ping, а сбой одного не
+// останавливает остальные.
+func (s *Sensors) RunPeriodic(ctx context.Context) {
+	var group sync.WaitGroup
+	group.Go(func() { s.runEvery(ctx, pingInterval, s.PingRound) })
+	group.Go(func() { s.runEvery(ctx, piInterval, s.PiRound) })
+	group.Go(func() { s.runEvery(ctx, smartInterval, s.SmartRound) })
+	group.Wait()
 }
 
-// Tick снимает быстрые показатели (температуры, сеть, диски), обновляет снимок
-// и отдаёт наблюдения для свёртки. Медленные наблюдения, накопленные ping,
-// SMART и vcgencmd, тоже попадают в результат: RunFast складывает его в
-// collected, а сэмплер скармливает свёртке на каждом тике.
 func (s *Sensors) Tick(now time.Time) []Observation {
 	if now.IsZero() {
 		now = s.now()
@@ -314,175 +248,39 @@ func (s *Sensors) Tick(now time.Time) []Observation {
 	return mergeObservations(observations)
 }
 
-// temperatures читает hwmon и тепловые зоны sysfs, пропуская нечитаемое.
-func (s *Sensors) temperatures() []Temperature {
-	temperatures := make([]Temperature, 0)
-	hwmonRoot := filepath.Join(s.sysRoot(), "class", "hwmon")
-	hwmon, err := readHwmonTemps(hwmonRoot)
-	if err != nil {
-		s.degrade("sys hwmon", err)
-	} else {
-		temperatures = append(temperatures, hwmon...)
-	}
-	thermalRoot := filepath.Join(s.sysRoot(), "class", "thermal")
-	temperatures = append(temperatures, readThermalTemps(thermalRoot)...)
-
-	return dedupeTemperatures(temperatures)
-}
-
-// networkRates считает скорости по приросту счётчиков /proc/net/dev.
-func (s *Sensors) networkRates(now time.Time) ([]NetworkRate, []Observation) {
-	data, err := os.ReadFile(filepath.Join(s.procRoot(), "net", "dev"))
-	if err != nil {
-		s.degrade("proc net dev", err)
-
-		return nil, nil
-	}
-	counters, err := parseNetDev(bytes.NewReader(data))
-	if err != nil {
-		s.degrade("proc net dev", err)
-
-		return nil, nil
-	}
-
+// DrainCollected отдаёт накопленные RunFast наблюдения и очищает буфер.
+func (s *Sensors) DrainCollected() []Observation {
 	s.mu.Lock()
-	previous := s.prevNet
-	previousAt := s.prevNetAt
-	s.mu.Unlock()
-
-	elapsed := now.Sub(previousAt).Seconds()
-	next := make(map[string]netCounters, len(counters))
-	rates := make([]NetworkRate, 0, len(counters))
-	observations := make([]Observation, 0, 2*len(counters))
-	for _, current := range counters {
-		next[current.name] = current
-		if !s.interfaceUp(current.name) {
-			continue
-		}
-		if ephemeralInterface(current.name) {
-			// veth/docker/bridge-интерфейсы меняют имя при каждом запуске
-			// контейнера: их ряды только мусорят историю и выбор датчиков.
-			continue
-		}
-		rate := NetworkRate{Iface: current.name, Loopback: current.name == "lo"}
-		old, known := previous[current.name]
-		// Сброс счётчика (перезапуск интерфейса или обёртка) не даёт скорости:
-		// дельта отрицательная, и писать её как ноль было бы ложью.
-		if known && elapsed > 0 && current.rx >= old.rx && current.tx >= old.tx {
-			rate.RxBps = float64(current.rx-old.rx) / elapsed
-			rate.TxBps = float64(current.tx-old.tx) / elapsed
-			observations = append(observations,
-				Observation{Series: "net." + current.name + ".rx_bps", Value: rate.RxBps},
-				Observation{Series: "net." + current.name + ".tx_bps", Value: rate.TxBps},
-			)
-		}
-		rates = append(rates, rate)
+	defer s.mu.Unlock()
+	if len(s.collected) == 0 {
+		return nil
 	}
+	observations := mergeObservations(s.collected)
+	s.collected = nil
 
-	s.mu.Lock()
-	s.prevNet = next
-	s.prevNetAt = now
-	s.mu.Unlock()
-	slices.SortFunc(rates, func(left, right NetworkRate) int { return strings.Compare(left.Iface, right.Iface) })
-
-	return rates, observations
+	return observations
 }
 
-// ephemeralInterface сообщает, что имя интерфейса относится к контейнерным
-// или виртуальным сетям с нестабильным именем.
-func ephemeralInterface(name string) bool {
-	for _, prefix := range [...]string{"veth", "docker", "br-", "virbr", "vnet"} {
-		if strings.HasPrefix(name, prefix) {
-			return true
+// runEvery сразу выполняет опрос и далее повторяет его по таймеру до отмены
+// ctx. Первый опрос не ждёт периода: снимок должен быть готов к открытию UI.
+func (s *Sensors) runEvery(ctx context.Context, period time.Duration, round func(context.Context)) {
+	round(ctx)
+	ticker := time.NewTicker(period)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			round(ctx)
 		}
 	}
-
-	return false
 }
 
-// interfaceUp сообщает, что интерфейс поднят. Если sysfs не отвечает, интерфейс
-// считается поднятым: лучше показать его, чем потерять.
-func (s *Sensors) interfaceUp(name string) bool {
-	statePath := filepath.Join(s.sysRoot(), "class", "net", name, "operstate")
-	data, err := os.ReadFile(statePath) //nolint:gosec // путь строится из корня sysfs, заданного владельцем.
-	if err != nil {
-		return true
-	}
-	state := strings.TrimSpace(string(data))
-
-	return state == "up" || state == "unknown"
-}
-
-// disks читает /proc/mounts и снимает занятость настоящих файловых систем.
-func (s *Sensors) disks() ([]DiskUsage, []Observation) {
-	data, err := os.ReadFile(filepath.Join(s.procRoot(), "mounts"))
-	if err != nil {
-		s.degrade("proc mounts", err)
-
-		return nil, nil
-	}
-	entries := parseMounts(bytes.NewReader(data))
-	disks := make([]DiskUsage, 0, len(entries))
-	observations := make([]Observation, 0, 2*len(entries))
-	seen := make(map[syscall.Fsid]struct{}, len(entries))
-	for _, entry := range entries {
-		if ephemeralMount(entry.mount) {
-			continue
-		}
-		var stat syscall.Statfs_t
-		if err := syscall.Statfs(entry.mount, &stat); err != nil {
-			continue
-		}
-		// Один ФС может быть смонтирован несколько раз (bind-mount, btrfs-
-		// субтома): показываем его один раз по первому монтированию.
-		if fsid := stat.Fsid; fsid != (syscall.Fsid{}) {
-			if _, duplicate := seen[fsid]; duplicate {
-				continue
-			}
-			seen[fsid] = struct{}{}
-		}
-		blockSize := uint64(stat.Bsize) //nolint:gosec // Bsize — размер блока ФС, он всегда положителен.
-		total := stat.Blocks * blockSize
-		var used uint64
-		if stat.Bfree < stat.Blocks {
-			used = (stat.Blocks - stat.Bfree) * blockSize
-		}
-		disks = append(disks, DiskUsage{Mount: entry.mount, UsedBytes: used, TotalBytes: total})
-		observations = append(observations,
-			Observation{Series: "disk." + entry.mount + ".used_bytes", Value: float64(used)},
-			Observation{Series: "disk." + entry.mount + ".total_bytes", Value: float64(total)},
-		)
-	}
-
-	return disks, observations
-}
-
-// ephemeralMount сообщает, что точка монтирования принадлежит временной
-// сборке контейнера и не должна попадать в датчики и историю.
-func ephemeralMount(mount string) bool {
-	return strings.Contains(mount, "/containerd-mount") ||
-		strings.Contains(mount, "/buildkit-mount")
-}
-
-// pingTargets возвращает цели ping: явные из конфига или шлюз по умолчанию
-// вместе с 1.1.1.1.
-func (s *Sensors) pingTargets() []string {
-	if len(s.PingTargets) > 0 {
-		return dedupeStrings(s.PingTargets)
-	}
-	targets := make([]string, 0, 2)
-	routePath := filepath.Join(s.procRoot(), "net", "route")
-	if data, err := os.ReadFile(routePath); err == nil { //nolint:gosec // путь строится из корня procfs, заданного владельцем.
-		if gateway, ok := parseDefaultGateway(bytes.NewReader(data)); ok {
-			targets = append(targets, gateway)
-		}
-	} else {
-		s.degrade("proc net route", err)
-	}
-	targets = append(targets, "1.1.1.1")
-
-	return dedupeStrings(targets)
-}
+// Tick снимает быстрые показатели (температуры, сеть, диски), обновляет снимок
+// и отдаёт наблюдения для свёртки. Медленные наблюдения, накопленные ping,
+// SMART и vcgencmd, тоже попадают в результат: RunFast складывает его в
+// collected, а сэмплер скармливает свёртке на каждом тике.
 
 // sysRoot возвращает корень sysfs с запасным значением по умолчанию.
 func (s *Sensors) sysRoot() string {
@@ -535,6 +333,70 @@ func (s *Sensors) degrade(source string, err error) {
 	s.logger().Warn("sensor source unavailable", "source", source, "error", err)
 }
 
+// runner возвращает исполнителя внешних команд с запасным значением.
+func (s *Sensors) runner() RunnerFunc {
+	if s.Runner != nil {
+		return s.Runner
+	}
+
+	return execRunner
+}
+
+// hasCommand сообщает, что команда есть в PATH.
+func (s *Sensors) hasCommand(name string) bool {
+	lookPath := s.LookPath
+	if lookPath == nil {
+		lookPath = exec.LookPath
+	}
+	_, err := lookPath(name)
+
+	return err == nil
+}
+
+// logMissingOnce пишет информационное сообщение об отсутствующей команде
+// один раз за жизнь коллектора.
+func (s *Sensors) logMissingOnce(kind string, flag *bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if *flag {
+		return
+	}
+	*flag = true
+	s.logger().Info("sensor source disabled: command not found", "source", kind)
+}
+
+const (
+	// commandTimeout — предел выполнения внешней команды по умолчанию.
+	commandTimeout = 10 * time.Second
+)
+
+// execRunner выполняет команду с таймаутом и возвращает stdout.
+func execRunner(name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+	// Имена команд заданы вызовами smartctl и vcgencmd, аргументы не из сети.
+	output, err := exec.CommandContext(ctx, name, args...).Output() //nolint:gosec // фиксированные команды коллектора.
+	if err != nil {
+		// smartctl возвращает ненулевой код и при валидном выводе (например,
+		// при сработавшем атрибуте), поэтому stdout важнее кода возврата.
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			if name == "smartctl" && exitErr.ExitCode()&2 != 0 {
+				return output, errSmartStandby
+			}
+			if len(output) > 0 {
+				return output, nil
+			}
+			if stderr := strings.TrimSpace(string(exitErr.Stderr)); stderr != "" {
+				return nil, fmt.Errorf("run %s: %w: %s", name, err, stderr)
+			}
+		}
+
+		return nil, fmt.Errorf("run %s: %w", name, err)
+	}
+
+	return output, nil
+}
+
 // mergeObservations убирает повторы серий на одном тике: последнее значение
 // важнее предыдущего, иначе среднее считалось бы по дублям.
 func mergeObservations(observations []Observation) []Observation {
@@ -570,230 +432,4 @@ func dedupeStrings(values []string) []string {
 	}
 
 	return unique
-}
-
-// dedupeTemperatures оставляет первый датчик для каждой серии: два hwmon
-// чипа с одинаковым именем и меткой не должны двоить наблюдение.
-func dedupeTemperatures(temperatures []Temperature) []Temperature {
-	unique := make([]Temperature, 0, len(temperatures))
-	seen := make(map[string]bool, len(temperatures))
-	for _, temperature := range temperatures {
-		if temperature.Series == "" || seen[temperature.Series] {
-			continue
-		}
-		seen[temperature.Series] = true
-		unique = append(unique, temperature)
-	}
-
-	return unique
-}
-
-// readHwmonTemps читает температуры всех датчиков hwmon под root.
-func readHwmonTemps(root string) ([]Temperature, error) {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return nil, fmt.Errorf("read hwmon: %w", err)
-	}
-	temperatures := make([]Temperature, 0, len(entries))
-	seen := make(map[string]struct{}, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "hwmon") {
-			continue
-		}
-		dir := filepath.Join(root, entry.Name())
-		chip := readTrimmed(filepath.Join(dir, "name"))
-		if chip == "" {
-			chip = entry.Name()
-		}
-		inputs, err := filepath.Glob(filepath.Join(dir, "temp*_input"))
-		if err != nil {
-			continue
-		}
-		for _, input := range inputs {
-			value, ok := readMilliDegrees(input)
-			if !ok {
-				continue
-			}
-			label := readTrimmed(strings.TrimSuffix(input, "_input") + "_label")
-			if label == "" {
-				label = strings.TrimSuffix(filepath.Base(input), "_input")
-			}
-			series := "temp." + chip + "." + label
-			if _, duplicate := seen[series]; duplicate {
-				// Два чипа с одинаковым name и меткой (типично для двух NVMe):
-				// добавляем имя hwmon-каталога, чтобы не потерять датчик.
-				series += "@" + entry.Name()
-			}
-			seen[series] = struct{}{}
-			temperatures = append(temperatures, Temperature{
-				Series: series,
-				Label:  label,
-				Value:  value,
-			})
-		}
-	}
-
-	return temperatures, nil
-}
-
-// readThermalTemps читает тепловые зоны sysfs по их типу.
-func readThermalTemps(root string) []Temperature {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return nil
-	}
-	temperatures := make([]Temperature, 0, len(entries))
-	seen := make(map[string]struct{}, len(entries))
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "thermal_zone") {
-			continue
-		}
-		dir := filepath.Join(root, entry.Name())
-		kind := readTrimmed(filepath.Join(dir, "type"))
-		if kind == "" {
-			continue
-		}
-		value, ok := readMilliDegrees(filepath.Join(dir, "temp"))
-		if !ok {
-			continue
-		}
-		series := "temp.thermal." + kind
-		if _, duplicate := seen[series]; duplicate {
-			series += "@" + entry.Name()
-		}
-		seen[series] = struct{}{}
-		temperatures = append(temperatures, Temperature{
-			Series: series,
-			Label:  kind,
-			Value:  value,
-		})
-	}
-
-	return temperatures
-}
-
-// readMilliDegrees читает sysfs-температуру в миллиградусах и переводит в °C.
-func readMilliDegrees(path string) (float64, bool) {
-	data, err := os.ReadFile(path) //nolint:gosec // путь собран из каталога sysfs, заданного владельцем.
-	if err != nil {
-		return 0, false
-	}
-	millis, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-	if err != nil {
-		return 0, false
-	}
-
-	return float64(millis) / hwmonTempMilli, true
-}
-
-// readTrimmed читает файл и обрезает пробелы; ошибка даёт пустую строку.
-func readTrimmed(path string) string {
-	data, err := os.ReadFile(path) //nolint:gosec // путь собран из каталога sysfs, заданного владельцем.
-	if err != nil {
-		return ""
-	}
-
-	return strings.TrimSpace(string(data))
-}
-
-// parseNetDev разбирает /proc/net/dev; строки без интерфейса пропускаются.
-func parseNetDev(reader io.Reader) ([]netCounters, error) {
-	scanner := bufio.NewScanner(reader)
-	counters := make([]netCounters, 0)
-	for scanner.Scan() {
-		line := scanner.Text()
-		name, rest, found := strings.Cut(line, ":")
-		if !found {
-			continue
-		}
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		fields := strings.Fields(rest)
-		if len(fields) < 9 {
-			continue
-		}
-		rx, err := strconv.ParseUint(fields[0], 10, 64)
-		if err != nil {
-			continue
-		}
-		tx, err := strconv.ParseUint(fields[8], 10, 64)
-		if err != nil {
-			continue
-		}
-		counters = append(counters, netCounters{name: name, rx: rx, tx: tx})
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read net dev: %w", err)
-	}
-
-	return counters, nil
-}
-
-// parseMounts разбирает /proc/mounts и оставляет настоящие файловые системы.
-func parseMounts(reader io.Reader) []mountEntry {
-	scanner := bufio.NewScanner(reader)
-	entries := make([]mountEntry, 0)
-	seen := make(map[string]bool)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 3 {
-			continue
-		}
-		if !realFilesystems[fields[2]] {
-			continue
-		}
-		mount := decodeMountPath(fields[1])
-		if mount == "" || seen[mount] {
-			continue
-		}
-		seen[mount] = true
-		entries = append(entries, mountEntry{device: fields[0], mount: mount, fstype: fields[2]})
-	}
-
-	return entries
-}
-
-// decodeMountPath раскрывает восьмеричные escape-последовательности /proc/mounts.
-func decodeMountPath(raw string) string {
-	return strings.NewReplacer(
-		`\040`, " ",
-		`\011`, "\t",
-		`\012`, "\n",
-		`\134`, `\`,
-	).Replace(raw)
-}
-
-// parseDefaultGateway находит шлюз маршрута по умолчанию в /proc/net/route.
-func parseDefaultGateway(reader io.Reader) (string, bool) {
-	scanner := bufio.NewScanner(reader)
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) < 4 || fields[1] != "00000000" {
-			continue
-		}
-		flags, err := strconv.ParseUint(fields[3], 16, 32)
-		if err != nil || flags&0x2 == 0 {
-			continue
-		}
-		if gateway, ok := parseHexIPv4(fields[2]); ok {
-			return gateway, true
-		}
-	}
-
-	return "", false
-}
-
-// parseHexIPv4 переводит hex-адрес из /proc/net/route в текст: ядро печатает
-// октеты в обратном порядке.
-func parseHexIPv4(raw string) (string, bool) {
-	value, err := strconv.ParseUint(raw, 16, 32)
-	if err != nil {
-		return "", false
-	}
-	//nolint:gosec // октеты ограничены маской адреса: усечение до byte безопасно.
-	address := net.IPv4(byte(value), byte(value>>8), byte(value>>16), byte(value>>24))
-
-	return address.String(), true
 }

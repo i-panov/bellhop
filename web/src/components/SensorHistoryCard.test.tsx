@@ -57,7 +57,7 @@ describe("SensorHistoryCard", () => {
 
 		expect(screen.getByText("Выберите датчик")).toBeInTheDocument();
 		expect(
-			screen.getByRole("tablist", { name: "Диапазон графика" }),
+			screen.getByRole("radiogroup", { name: "Диапазон графика" }),
 		).toBeInTheDocument();
 
 		await selectSeries("temp.coretemp.Package id 0");
@@ -82,7 +82,7 @@ describe("SensorHistoryCard", () => {
 		await waitFor(() => expect(historyCalls(fetchMock)).toHaveLength(1));
 
 		const card = screen.getByRole("region", { name: "История датчика" });
-		fireEvent.click(within(card).getByRole("tab", { name: "8ч" }));
+		fireEvent.click(within(card).getByRole("radio", { name: "8ч" }));
 
 		await waitFor(() =>
 			expect(historyCalls(fetchMock)).toEqual([
@@ -90,8 +90,8 @@ describe("SensorHistoryCard", () => {
 				`${historyPrefix}net.eth0.rx_bps&range=8h`,
 			]),
 		);
-		expect(within(card).getByRole("tab", { name: "8ч" })).toHaveAttribute(
-			"aria-selected",
+		expect(within(card).getByRole("radio", { name: "8ч" })).toHaveAttribute(
+			"aria-checked",
 			"true",
 		);
 	});

@@ -6,7 +6,6 @@ import (
 	"math"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -231,8 +230,7 @@ func (srv *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(srv.cookieName()); err == nil && cookie.Value != "" {
 		if err := srv.deps.Auth.Logout(r.Context(), cookie.Value); err != nil {
-			srv.deps.Logger.Error("logout", "error", err)
-			srv.writeError(w, http.StatusInternalServerError, "internal", "internal error")
+			srv.writeInternalError(w, "logout", err)
 			return
 		}
 	}
@@ -244,8 +242,7 @@ func (srv *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 func (srv *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	devices, err := srv.deps.Auth.ListDevices(r.Context())
 	if err != nil {
-		srv.deps.Logger.Error("list devices", "error", err)
-		srv.writeError(w, http.StatusInternalServerError, "internal", "internal error")
+		srv.writeInternalError(w, "list devices", err)
 		return
 	}
 	session := sessionFrom(r.Context())
@@ -264,8 +261,8 @@ func (srv *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 // handleRenameDevice переименовывает устройство по ID из пути. Шаг
 // подтверждения не нужен: переименование косметическое и не трогает сессии.
 func (srv *Server) handleRenameDevice(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
+	id, ok := parsePathID(r.PathValue("id"))
+	if !ok {
 		srv.writeError(w, http.StatusBadRequest, "bad_id", "device id must be a positive number")
 		return
 	}
@@ -311,8 +308,8 @@ func (srv *Server) handleRevokeOthers(w http.ResponseWriter, r *http.Request) {
 
 // handleRevokeDevice отзывает устройство по ID из пути.
 func (srv *Server) handleRevokeDevice(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
+	id, ok := parsePathID(r.PathValue("id"))
+	if !ok {
 		srv.writeError(w, http.StatusBadRequest, "bad_id", "device id must be a positive number")
 		return
 	}
