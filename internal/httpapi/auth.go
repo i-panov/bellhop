@@ -135,6 +135,22 @@ func (lim *attemptLimiter) allow(ip string) bool {
 	now := lim.now()
 	if len(lim.hits) >= attemptLimiterMaxEntries {
 		lim.prune(now)
+		// Все записи свежие — prune ничего не удалил: вытесняем самые
+		// старые до половины лимита, карта не растёт бесконечно.
+		for len(lim.hits) >= attemptLimiterMaxEntries {
+			var oldest string
+			var oldestStart time.Time
+			first := true
+			for ip, entry := range lim.hits {
+				if first || entry.start.Before(oldestStart) {
+					oldest, oldestStart, first = ip, entry.start, false
+				}
+			}
+			delete(lim.hits, oldest)
+			if len(lim.hits) <= attemptLimiterMaxEntries/2 {
+				break
+			}
+		}
 	}
 	entry, found := lim.hits[ip]
 	if !found || now.Sub(entry.start) >= lim.window {
@@ -379,9 +395,10 @@ func (srv *Server) clearSessionCookie() *http.Cookie {
 }
 
 // clientIP возвращает адрес клиента: за доверенным прокси это первый хоп
-// X-Forwarded-For, иначе RemoteAddr без порта.
+// X-Forwarded-For, но только если запрос пришёл с loopback (от своего Caddy).
+// Чужой RemoteAddr с поддельным заголовком игнорируется.
 func (srv *Server) clientIP(r *http.Request) string {
-	if srv.deps.TrustProxy {
+	if srv.deps.TrustProxy && isLoopbackRemoteAddr(r.RemoteAddr) {
 		if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
 			first, _, _ := strings.Cut(forwarded, ",")
 			if ip := strings.TrimSpace(first); ip != "" {
@@ -395,6 +412,19 @@ func (srv *Server) clientIP(r *http.Request) string {
 	}
 
 	return host
+}
+
+// isLoopbackRemoteAddr сообщает, пришёл ли запрос с loopback-интерфейса.
+func isLoopbackRemoteAddr(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		host = remoteAddr
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+
+	return host == "localhost"
 }
 
 // sessionAlive перепроверяет cookie сессии для долгоживущего потока:

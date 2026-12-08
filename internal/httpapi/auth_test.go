@@ -295,15 +295,17 @@ func TestPairLimitsByForwardedForWhenTrusted(t *testing.T) {
 	t.Parallel()
 
 	handler := newAuthServer(t, &stubAuth{}, true)
+	// Доверенный прокси — свой Caddy на loopback: X-Forwarded-For учитывается
+	// только при loopback RemoteAddr, чужой адрес заголовок подделать не может.
 	for attempt := range pairAttemptLimit {
-		if code := doPairAttempt(t, handler, "198.51.100.7, 10.0.0.1", "192.0.2.10:4444"); code != http.StatusOK {
+		if code := doPairAttempt(t, handler, "198.51.100.7, 10.0.0.1", "127.0.0.1:4444"); code != http.StatusOK {
 			t.Fatalf("attempt %d status = %d, want 200", attempt, code)
 		}
 	}
-	if code := doPairAttempt(t, handler, "198.51.100.7", "192.0.2.10:4444"); code != http.StatusTooManyRequests {
+	if code := doPairAttempt(t, handler, "198.51.100.7", "127.0.0.1:4444"); code != http.StatusTooManyRequests {
 		t.Errorf("same forwarded ip status = %d, want 429", code)
 	}
-	if code := doPairAttempt(t, handler, "198.51.100.8", "192.0.2.10:4444"); code != http.StatusOK {
+	if code := doPairAttempt(t, handler, "198.51.100.8", "127.0.0.1:4444"); code != http.StatusOK {
 		t.Errorf("other forwarded ip status = %d, want 200", code)
 	}
 }
