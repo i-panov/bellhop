@@ -37,7 +37,7 @@ function ScriptRow({
 	onToggle: (script: Script, enabled: boolean) => void;
 	onDelete: (script: Script) => void;
 }) {
-	const command = script.kind === "path" ? script.path : script.inline;
+	const command = script.path;
 	const online = useOnline();
 	return (
 		<li className="rounded-xl border border-slate-800 bg-slate-900/60 p-3">
@@ -52,7 +52,7 @@ function ScriptRow({
 							{script.name}
 						</Link>
 						<span className="rounded-full border border-slate-700 px-2 py-0.5 text-[11px] text-slate-400">
-							{script.kind === "path" ? "файл" : "команда"}
+							файл
 						</span>
 						{script.group === "" ? null : (
 							<span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">

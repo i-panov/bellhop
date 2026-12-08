@@ -50,7 +50,7 @@ function RunRow({ run }: { run: Run }) {
 				className="w-full truncate font-mono text-slate-500"
 				title={run.device}
 			>
-				{run.device} · {run.ip}
+				{run.device}
 			</p>
 		</li>
 	);
@@ -86,7 +86,7 @@ function ScriptDetailView({
 	onSave: (input: ScriptInput) => Promise<void>;
 	onDelete: () => void;
 }) {
-	const command = script.kind === "path" ? script.path : script.inline;
+	const command = script.path;
 	const online = useOnline();
 	return (
 		<div className="space-y-5">

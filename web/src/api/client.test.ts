@@ -221,6 +221,46 @@ describe("humanizeError", () => {
 		).toBe("Слишком большой запрос");
 	});
 
+	it("maps request-shape and process-signal codes to Russian copy", () => {
+		const cases: Array<[ApiError, string]> = [
+			[
+				new ApiError(400, "bad_id", "run id must be a positive number"),
+				"Некорректный идентификатор",
+			],
+			[
+				new ApiError(400, "bad_json", "invalid body"),
+				"Неверный формат запроса",
+			],
+			[
+				new ApiError(400, "bad_limit", "limit must be a number"),
+				"Недопустимый лимит",
+			],
+			[
+				new ApiError(400, "bad_pid", "pid must be a positive number"),
+				"Некорректный PID",
+			],
+			[
+				new ApiError(400, "bad_start_ticks", "startTicks is required"),
+				"Некорректная метка запуска процесса",
+			],
+			[
+				new ApiError(400, "bad_tail", "tail must be a positive number"),
+				"Некорректный запрос журнала",
+			],
+			[
+				new ApiError(400, "signal_unsupported", "signal is not supported"),
+				"Сигнал не поддерживается",
+			],
+			[
+				new ApiError(500, "internal", "internal error"),
+				"Что-то пошло не так, попробуйте позже",
+			],
+		];
+		for (const [error, message] of cases) {
+			expect(humanizeError(error)).toBe(message);
+		}
+	});
+
 	it("falls back to the HTTP status when the code is unknown", () => {
 		expect(humanizeError(new ApiError(401, "http", "Unauthorized"))).toBe(
 			"Нужно снова подключить устройство",

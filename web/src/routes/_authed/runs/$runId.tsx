@@ -153,7 +153,7 @@ function RunView({ runId }: { runId: number }) {
 								className="truncate font-mono text-xs text-slate-500"
 								title={run.device}
 							>
-								{run.device} · {run.ip}
+								{run.device}
 							</p>
 						</>
 					)}

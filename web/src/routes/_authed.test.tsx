@@ -54,7 +54,7 @@ describe("authed layout", () => {
 		render(<RouterProvider router={router} />);
 
 		expect(await screen.findByRole("alert")).toHaveTextContent(
-			"Сервер недоступен",
+			"Что-то пошло не так, попробуйте позже",
 		);
 		expect(
 			screen.getByRole("button", { name: "Повторить" }),

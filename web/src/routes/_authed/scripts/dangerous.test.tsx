@@ -27,7 +27,6 @@ const dangerousScript: Script = {
 	description: "",
 	kind: "path",
 	path: "/srv/danger.sh",
-	inline: "",
 	args: [],
 	timeoutSec: 300,
 	requireConfirm: false,
@@ -45,7 +44,6 @@ const runningRun: Run = {
 	startedAt: "2026-12-01T10:00:00Z",
 	finishedAt: "0001-01-01T00:00:00Z",
 	device: "Pixel",
-	ip: "127.0.0.1",
 };
 
 const authenticationBegin = {

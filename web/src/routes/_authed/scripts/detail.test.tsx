@@ -54,7 +54,6 @@ const script: Script = {
 	description: "Ночной бэкап",
 	kind: "path",
 	path: "/home/ilya/scripts/backup.sh",
-	inline: "",
 	args: ["--fast"],
 	timeoutSec: 300,
 	requireConfirm: true,
@@ -73,7 +72,6 @@ const runs: Run[] = [
 		startedAt: "2026-12-01T10:00:00Z",
 		finishedAt: "2026-12-01T10:02:30Z",
 		device: "Pixel",
-		ip: "127.0.0.1",
 	},
 	{
 		id: 11,
@@ -83,7 +81,6 @@ const runs: Run[] = [
 		startedAt: "2026-12-01T09:00:00Z",
 		finishedAt: "2026-12-01T09:00:15Z",
 		device: "Pixel",
-		ip: "127.0.0.1",
 	},
 ];
 
@@ -162,8 +159,8 @@ describe("script detail", () => {
 
 		const runLink = screen.getByRole("link", { name: "#12" });
 		expect(runLink).toHaveAttribute("href", "/runs/12");
-		// В истории видны устройство и IP инициатора (по строке на запуск).
-		expect(screen.getAllByText("Pixel · 127.0.0.1")).toHaveLength(2);
+		// В истории видно устройство инициатора (по строке на запуск).
+		expect(screen.getAllByText("Pixel")).toHaveLength(2);
 	});
 
 	it("saves edits with PATCH", async () => {

@@ -176,7 +176,7 @@ describe("useSensors", () => {
 		await settle();
 		expect(failed.result.current.error).toEqual({
 			kind: "message",
-			message: "Сервер недоступен",
+			message: "Что-то пошло не так, попробуйте позже",
 		});
 	});
 

@@ -11,7 +11,6 @@ export type ScriptInput = Pick<
 	| "description"
 	| "kind"
 	| "path"
-	| "inline"
 	| "args"
 	| "timeoutSec"
 	| "requireConfirm"

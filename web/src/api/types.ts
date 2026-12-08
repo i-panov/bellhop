@@ -39,13 +39,14 @@ export type Point = {
 	tempMax?: number;
 };
 
+// Script — запись реестра. kind всегда "path": скрипт — это исполняемый
+// файл в папке скриптов, inline-команды бэкенд отклоняет (422).
 export type Script = {
 	id: number;
 	name: string;
 	description: string;
-	kind: "path" | "inline";
+	kind: "path";
 	path: string;
-	inline: string;
 	args: string[];
 	timeoutSec: number;
 	requireConfirm: boolean;
@@ -78,7 +79,6 @@ export type Run = {
 	startedAt: string;
 	finishedAt: string;
 	device: string;
-	ip: string;
 };
 
 // ActiveRun — запуск, который выполняется прямо сейчас; зеркало

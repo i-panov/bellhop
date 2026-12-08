@@ -22,7 +22,6 @@ const runningRun: Run = {
 	startedAt: "2026-12-01T10:00:00Z",
 	finishedAt: "0001-01-01T00:00:00Z",
 	device: "Pixel",
-	ip: "127.0.0.1",
 };
 
 const finishedRun: Run = {
@@ -67,7 +66,7 @@ describe("run page", () => {
 		expect(
 			await screen.findByRole("button", { name: "Стоп" }),
 		).toBeInTheDocument();
-		expect(screen.getByText("Pixel · 127.0.0.1")).toBeInTheDocument();
+		expect(screen.getByText("Pixel")).toBeInTheDocument();
 		await waitFor(() =>
 			expect(FakeEventSource.require("/api/stream/runs/7")).toBeDefined(),
 		);

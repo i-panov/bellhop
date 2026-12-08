@@ -86,7 +86,6 @@ const scripts: Script[] = [
 		description: "",
 		kind: "path",
 		path: "/srv/backup.sh",
-		inline: "",
 		args: [],
 		timeoutSec: 60,
 		requireConfirm: false,
@@ -99,9 +98,8 @@ const scripts: Script[] = [
 		id: 2,
 		name: "Deploy",
 		description: "",
-		kind: "inline",
-		path: "",
-		inline: "make deploy",
+		kind: "path",
+		path: "/srv/deploy.sh",
 		args: [],
 		timeoutSec: 60,
 		requireConfirm: false,
@@ -121,7 +119,6 @@ const runs: Run[] = [
 		startedAt: "2026-12-01T10:00:00Z",
 		finishedAt: "2026-12-01T10:00:03Z",
 		device: "Pixel",
-		ip: "127.0.0.1",
 	},
 	{
 		id: 8,
@@ -131,7 +128,6 @@ const runs: Run[] = [
 		startedAt: "2026-12-01T11:00:00Z",
 		finishedAt: "2026-12-01T11:01:05Z",
 		device: "Pixel",
-		ip: "127.0.0.1",
 	},
 ];
 
@@ -573,7 +569,9 @@ describe("dashboard", () => {
 		);
 		await renderAt("/");
 
-		expect(await screen.findByText("Сервер недоступен")).toBeInTheDocument();
+		expect(
+			await screen.findByText("Что-то пошло не так, попробуйте позже"),
+		).toBeInTheDocument();
 		expect(
 			screen.getByRole("button", { name: "Повторить" }),
 		).toBeInTheDocument();
