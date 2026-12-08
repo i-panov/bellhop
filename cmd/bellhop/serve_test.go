@@ -595,3 +595,40 @@ func TestNewAppRejectsSecondInstance(t *testing.T) {
 		}
 	})
 }
+
+// TestStopDoesNotHangBackground зависший фон не вешает остановку:
+// stop возвращается за shutdownTimeout и всё равно закрывает базу.
+func TestStopDoesNotHangBackground(t *testing.T) {
+	t.Parallel()
+
+	application, err := newApp(t.Context(), testConfig(t))
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+
+	// Фон никогда не завершается: зависший smartctl/ping не должен вешать
+	// остановку. stop ждёт его не дольше shutdownTimeout, базу закрывает сам.
+	background := make(chan struct{})
+	drainCtx, cancel := context.WithTimeout(t.Context(), shutdownTimeout+30*time.Second)
+	defer cancel()
+
+	done := make(chan error, 1)
+	started := time.Now()
+	go func() { done <- application.stop(drainCtx, background, slog.New(slog.DiscardHandler)) }()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("stop: %v", err)
+		}
+	case <-time.After(shutdownTimeout + 30*time.Second):
+		t.Fatal("stop не вернулся за shutdownTimeout: зависший фон вешает остановку")
+	}
+	if elapsed := time.Since(started); elapsed < shutdownTimeout-2*time.Second {
+		t.Errorf("stop вернулся за %v, быстрее shutdownTimeout %v: фон не дождались", elapsed, shutdownTimeout)
+	}
+
+	if _, err := application.st.GetRun(t.Context(), 1); err == nil {
+		t.Error("store is still open after stop")
+	}
+}

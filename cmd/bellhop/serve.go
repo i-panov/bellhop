@@ -296,7 +296,11 @@ func (a *app) stop(ctx context.Context, background <-chan struct{}, logger *slog
 	if err := a.server.WaitRuns(ctx); err != nil {
 		logger.Warn("runs did not finish before shutdown", "error", err)
 	}
-	<-background
+	select {
+	case <-background:
+	case <-time.After(shutdownTimeout):
+		logger.Warn("background did not stop before shutdown", "timeout", shutdownTimeout)
+	}
 	a.sampler.Stop(context.WithoutCancel(ctx))
 
 	return a.close()
@@ -376,6 +380,8 @@ func pruneRunsLoop(ctx context.Context, st *store.Store, runsDir string, logger 
 
 // runServe поднимает сервис по настройкам окружения и работает до отмены ctx
 // или сигнала SIGINT/SIGTERM, после чего мягко гасит HTTP, запуски и сэмплер.
+//
+//nolint:gocritic // Config передаётся значением по контракту CLI.
 func runServe(ctx context.Context, cfg config.Config, configPath string) error {
 	logger := slog.Default()
 	logger.Info("using config file", "path", configPath)
@@ -458,6 +464,7 @@ func waitForShutdown(
 	stopContext func(),
 	logger *slog.Logger,
 ) error {
+
 	select {
 	case err := <-serveErr:
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
