@@ -358,6 +358,46 @@ func TestReadCoalescesConcurrentCalls(t *testing.T) {
 	}
 }
 
+// TestReadConcurrentReturnsIndependentSlices ловит мутацию shared-кэша:
+// два параллельных Read не должны видеть правки друг друга.
+func TestReadConcurrentReturnsIndependentSlices(t *testing.T) {
+	t.Parallel()
+
+	tree := newProcTree(t)
+	tree.writeCPU(t, 100)
+	tree.writeProcess(t, process{pid: 1, name: "init", args: []string{"init"}, state: "S", rssKB: 1024})
+
+	rd := &Reader{procRoot: tree.root}
+	rd.pause = 0
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	lists := make([]List, 8)
+	for i := range lists {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			lists[i], errs[i] = rd.Read(t.Context())
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatalf("Read() error = %v", err)
+		}
+	}
+	// Синтетическое дерево гарантирует непустые срезы: условие обязательное,
+	// а не best-effort как на пустом procfs контейнера.
+	if len(lists[0].TopCPU) == 0 || len(lists[1].TopCPU) == 0 {
+		t.Fatalf("TopCPU is empty: %+v / %+v", lists[0].TopCPU, lists[1].TopCPU)
+	}
+	// Мутация одного результата не должна влиять на другой.
+	first := lists[0].TopCPU[0]
+	lists[0].TopCPU[0].Killable = !first.Killable
+	if lists[1].TopCPU[0].Killable != first.Killable {
+		t.Fatalf("shared backing array: mutation leaked between Reads")
+	}
+}
+
 // TestReadCanceledContext проверяет отмену до начала среза.
 func TestReadCanceledContext(t *testing.T) {
 	t.Parallel()

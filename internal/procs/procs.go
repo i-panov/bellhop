@@ -99,6 +99,15 @@ type List struct {
 	TopRAM []Entry `json:"topRAM"` //nolint:tagliatelle // контракт API: ключ topRAM, а не topRam.
 }
 
+// cloneList копирует срезы списка: читатели не делят backing array с кэшем.
+func cloneList(list List) List {
+	return List{
+		GeneratedAt: list.GeneratedAt,
+		TopCPU:      append([]Entry(nil), list.TopCPU...),
+		TopRAM:      append([]Entry(nil), list.TopRAM...),
+	}
+}
+
 // Reader — источник списка процессов. Он ничего не опрашивает в фоне: срез
 // считается только по вызову Read, а параллельные вызовы склеиваются в один.
 type Reader struct {
@@ -145,15 +154,18 @@ func (rd *Reader) Read(ctx context.Context) (List, error) {
 	if err := ctx.Err(); err != nil {
 		return List{}, fmt.Errorf("read processes: %w", err)
 	}
-	// Пока этот вызов ждал мьютекс, другой уже сделал срез: отдаём его.
+	// Пока этот вызов ждал мьютекс, другой уже сделал срез: отдаём копию.
 	if rd.hasCache && rd.generation.Load() != generation {
-		return rd.cached, rd.cachedErr
+		return cloneList(rd.cached), rd.cachedErr
 	}
 	list, err := rd.collect(ctx)
+	if err != nil {
+		return List{}, err
+	}
 	rd.cached, rd.cachedErr, rd.hasCache = list, err, true
 	rd.generation.Add(1)
 
-	return list, err
+	return cloneList(list), nil
 }
 
 // lock берёт мьютекс с уважением к отмене: sync.Mutex сам не отменяется, а
@@ -257,7 +269,7 @@ func readEntry(root string, pid int, before, totalDelta uint64) (Entry, bool) {
 	if cmdlineErr != nil {
 		rawCmdline = nil
 	}
-	exe, _ := os.Readlink(filepath.Join(dir, "exe"))
+	exe, _ := os.Readlink(filepath.Join(dir, "exe")) //nolint:errcheck // exe опционален: ошибка означает пустое поле.
 
 	return Entry{
 		PID:        pid,
@@ -460,11 +472,15 @@ func topBy(entries []Entry, compare func(left, right Entry) int) []Entry {
 }
 
 // compareCPU упорядочивает процессы по убыванию доли CPU.
+//
+//nolint:gocritic // Entry сравнивается по значению для slices.SortFunc.
 func compareCPU(left, right Entry) int {
 	return cmp.Compare(right.CPU, left.CPU)
 }
 
 // compareRSS упорядочивает процессы по убыванию резидентной памяти.
+//
+//nolint:gocritic // Entry сравнивается по значению для slices.SortFunc.
 func compareRSS(left, right Entry) int {
 	return cmp.Compare(right.RSS, left.RSS)
 }
