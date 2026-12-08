@@ -578,6 +578,86 @@ func TestDangerousScriptPatchRequiresStepUp(t *testing.T) {
 	}
 }
 
+// seedDeviceCredential создаёт устройство stub-сессии (DeviceID 1) и
+// сохраняет за ним один креденшел: повторная регистрация считается при
+// живом креденшеле.
+func seedDeviceCredential(t *testing.T, st *store.Store) {
+	t.Helper()
+
+	deviceID, err := st.CreateDevice(t.Context(), "stub")
+	if err != nil {
+		t.Fatalf("create device: %v", err)
+	}
+	if err := st.SaveCredential(t.Context(), store.Credential{
+		DeviceID:     deviceID,
+		CredentialID: []byte("credential-1"),
+		PublicKey:    []byte("public-key-1"),
+	}); err != nil {
+		t.Fatalf("save credential: %v", err)
+	}
+}
+
+// TestPasskeyReRegisterRequiresStepUp повторная регистрация при живом
+// креденшеле без свежего step-up отклоняется 403 step_up_required.
+func TestPasskeyReRegisterRequiresStepUp(t *testing.T) {
+	t.Parallel()
+
+	passkeys := &stubPasskeys{challengeID: "challenge-1", stepUpErr: auth.ErrStepUpRequired}
+	srv, st := newPasskeyServer(t, passkeys)
+	seedDeviceCredential(t, st)
+	handler := srv.Handler()
+
+	begin := doPasskeyRequest(t, handler, http.MethodPost, "/api/auth/passkey/register/begin", "")
+	if begin.Code != http.StatusForbidden {
+		t.Fatalf("begin status = %d, want 403: %s", begin.Code, begin.Body)
+	}
+	if body := decodeScriptBody[errorBody](t, begin); body.Code != "step_up_required" {
+		t.Fatalf("begin code = %q, want step_up_required", body.Code)
+	}
+
+	finish := doPasskeyRequest(t, handler, http.MethodPost, "/api/auth/passkey/register/finish",
+		`{"challengeId":"challenge-1","credential":{"id":"credential-2"}}`)
+	if finish.Code != http.StatusForbidden {
+		t.Fatalf("finish status = %d, want 403: %s", finish.Code, finish.Body)
+	}
+	if body := decodeScriptBody[errorBody](t, finish); body.Code != "step_up_required" {
+		t.Fatalf("finish code = %q, want step_up_required", body.Code)
+	}
+
+	// Со свежим step-up повторная регистрация снова доступна.
+	passkeys.stepUpErr = nil
+	allowed := doPasskeyRequest(t, handler, http.MethodPost, "/api/auth/passkey/register/begin", "")
+	if allowed.Code != http.StatusOK {
+		t.Fatalf("begin with step-up status = %d, want 200: %s", allowed.Code, allowed.Body)
+	}
+	allowedFinish := doPasskeyRequest(t, handler, http.MethodPost, "/api/auth/passkey/register/finish",
+		`{"challengeId":"challenge-1","credential":{"id":"credential-2"}}`)
+	if allowedFinish.Code != http.StatusNoContent {
+		t.Fatalf("finish with step-up status = %d, want 204: %s", allowedFinish.Code, allowedFinish.Body)
+	}
+}
+
+// TestPasskeyFirstRegisterNoStepUp первая регистрация без креденшелов идёт
+// как раньше, без step-up.
+func TestPasskeyFirstRegisterNoStepUp(t *testing.T) {
+	t.Parallel()
+
+	passkeys := &stubPasskeys{challengeID: "challenge-1", stepUpErr: auth.ErrStepUpRequired}
+	srv, _ := newPasskeyServer(t, passkeys)
+	handler := srv.Handler()
+
+	begin := doPasskeyRequest(t, handler, http.MethodPost, "/api/auth/passkey/register/begin", "")
+	if begin.Code != http.StatusOK {
+		t.Fatalf("begin status = %d, want 200: %s", begin.Code, begin.Body)
+	}
+
+	finish := doPasskeyRequest(t, handler, http.MethodPost, "/api/auth/passkey/register/finish",
+		`{"challengeId":"challenge-1","credential":{"id":"credential-1"}}`)
+	if finish.Code != http.StatusNoContent {
+		t.Fatalf("finish status = %d, want 204: %s", finish.Code, finish.Body)
+	}
+}
+
 // createScriptRecord сохраняет скрипт в обход HTTP-слоя.
 func createScriptRecord(t *testing.T, st *store.Store, dir, name string, dangerous bool) scripts.Script {
 	t.Helper()

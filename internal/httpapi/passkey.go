@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -76,11 +77,19 @@ func (srv *Server) registerPasskeyRoutes() {
 }
 
 // handlePasskeyRegisterBegin отдаёт опции регистрации passkey для текущего
-// устройства. Повторный begin отменяет предыдущую церемонию.
+// устройства. Повторный begin отменяет предыдущую церемонию. Повторная
+// регистрация при живом креденшеле требует свежего step-up.
 func (srv *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
 	if srv.deps.Passkeys == nil {
 		srv.writePasskeyUnavailable(w)
 
+		return
+	}
+	if has, err := srv.hasPasskeyCredential(r.Context(), sessionFrom(r.Context())); err != nil {
+		srv.writeInternalError(w, "check passkey credentials", err)
+
+		return
+	} else if has && !srv.requireStepUp(w, r) {
 		return
 	}
 	options, challengeID, err := srv.deps.Passkeys.BeginPasskeyRegistration(r.Context(), sessionFrom(r.Context()))
@@ -93,10 +102,18 @@ func (srv *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Req
 }
 
 // handlePasskeyRegisterFinish сохраняет креденшел за текущим устройством.
+// Обход Begin прямым Finish не снимает требование step-up при живом креденшеле.
 func (srv *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Request) {
 	if srv.deps.Passkeys == nil {
 		srv.writePasskeyUnavailable(w)
 
+		return
+	}
+	if has, err := srv.hasPasskeyCredential(r.Context(), sessionFrom(r.Context())); err != nil {
+		srv.writeInternalError(w, "check passkey credentials", err)
+
+		return
+	} else if has && !srv.requireStepUp(w, r) {
 		return
 	}
 	body, ok := srv.decodePasskeyFinish(w, r)
@@ -229,6 +246,20 @@ func (srv *Server) requireStepUp(w http.ResponseWriter, r *http.Request) bool {
 	srv.writeInternalError(w, "require step-up", err)
 
 	return false
+}
+
+// hasPasskeyCredential сообщает, есть ли у устройства креденшелы: повторная
+// регистрация при непустом списке требует свежего step-up.
+func (srv *Server) hasPasskeyCredential(ctx context.Context, sess *auth.Session) (bool, error) {
+	if sess == nil {
+		return false, nil
+	}
+	creds, err := srv.deps.Store.CredentialsByDevice(ctx, sess.DeviceID)
+	if err != nil {
+		return false, fmt.Errorf("credentials by device: %w", err)
+	}
+
+	return len(creds) > 0, nil
 }
 
 // writePasskeyOptions отвечает опциями церемонии в формате, который браузер
