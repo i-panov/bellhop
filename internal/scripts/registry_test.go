@@ -136,19 +136,6 @@ func TestRegistryValidatePath(t *testing.T) {
 	}
 }
 
-func TestRegistryRejectsInline(t *testing.T) {
-	t.Parallel()
-
-	_, _, registry := newFixture(t)
-	_, err := registry.Validate(scripts.Script{
-		Name: "inline", Kind: scripts.KindInline, Inline: "uptime",
-	})
-	assertInvalid(t, err)
-	if err.Error() != "Inline-скрипты отключены: выберите файл из папки скриптов" {
-		t.Errorf("Validate() message = %q, want the inline-disabled text", err)
-	}
-}
-
 func TestRegistryValidateNameAndKind(t *testing.T) {
 	t.Parallel()
 
@@ -173,6 +160,12 @@ func TestRegistryValidateNameAndKind(t *testing.T) {
 		{
 			name:    "rejects unknown kind",
 			script:  scripts.Script{Name: "backup", Kind: "shell", Path: path},
+			wantErr: true,
+		},
+		{
+			// JSON-вход с kind=inline отвергается как невалидный kind.
+			name:    "rejects removed inline kind",
+			script:  scripts.Script{Name: "backup", Kind: "inline", Path: path},
 			wantErr: true,
 		},
 		{

@@ -363,7 +363,7 @@ func TestDangerousRunRequiresStepUp(t *testing.T) {
 	passkeys := &stubPasskeys{challengeID: "challenge-1", stepUpErr: auth.ErrStepUpRequired}
 	srv, st := newPasskeyServer(t, passkeys)
 	created, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "Danger", Kind: scripts.KindInline, Inline: "true", Enabled: true, Dangerous: true,
+		Name: "Danger", Kind: scripts.KindPath, Path: "/bin/true", Enabled: true, Dangerous: true,
 	})
 	if err != nil {
 		t.Fatalf("create script: %v", err)
@@ -461,7 +461,7 @@ func TestPasskeyUnavailableWithNilWebAuthn(t *testing.T) {
 
 	// Опасный скрипт без возможности открыть окно step-up не запускается.
 	created, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "Danger", Kind: scripts.KindInline, Inline: "true", Enabled: true, Dangerous: true,
+		Name: "Danger", Kind: scripts.KindPath, Path: "/bin/true", Enabled: true, Dangerous: true,
 	})
 	if err != nil {
 		t.Fatalf("create script: %v", err)

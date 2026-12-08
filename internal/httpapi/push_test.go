@@ -264,7 +264,7 @@ func TestRunNotificationQueued(t *testing.T) {
 	pusher := &fakePusher{publicKey: "test-key"}
 	srv, st := newPushServer(t, pusher)
 	script, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "Backup", Kind: scripts.KindInline, Inline: "true", Enabled: true, Notify: true,
+		Name: "Backup", Kind: scripts.KindPath, Path: "/bin/true", Enabled: true, Notify: true,
 	})
 	if err != nil {
 		t.Fatalf("create script: %v", err)

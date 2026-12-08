@@ -65,8 +65,6 @@ func (r *Registry) Validate(in Script) (Script, error) { //nolint:gocritic // Sc
 		}
 
 		out.Path = path
-	case KindInline:
-		return Script{}, &ValidationError{Message: "Inline-скрипты отключены: выберите файл из папки скриптов"}
 	default:
 		return Script{}, &ValidationError{Message: fmt.Sprintf("Неизвестный тип скрипта %q", in.Kind)}
 	}

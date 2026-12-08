@@ -294,7 +294,7 @@ func TestNewAppMarksStaleRuns(t *testing.T) {
 		t.Fatalf("open seed store: %v", err)
 	}
 	script, err := seed.CreateScript(t.Context(), &scripts.Script{
-		Name: "stale", Kind: scripts.KindInline, Inline: "true", Enabled: true,
+		Name: "stale", Kind: scripts.KindPath, Path: "/bin/true", Enabled: true,
 	})
 	if err != nil {
 		t.Fatalf("create script: %v", err)
@@ -334,13 +334,13 @@ func TestPruneRunsRemovesLogFiles(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 
 	scriptA, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "A", Kind: scripts.KindInline, Inline: "true", Enabled: true,
+		Name: "A", Kind: scripts.KindPath, Path: "/bin/true", Enabled: true,
 	})
 	if err != nil {
 		t.Fatalf("create script A: %v", err)
 	}
 	scriptB, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "B", Kind: scripts.KindInline, Inline: "true", Enabled: true,
+		Name: "B", Kind: scripts.KindPath, Path: "/bin/true", Enabled: true,
 	})
 	if err != nil {
 		t.Fatalf("create script B: %v", err)
@@ -520,7 +520,7 @@ func TestSweepOrphanRunLogs(t *testing.T) {
 	logDir := t.TempDir()
 	logger := slog.New(slog.DiscardHandler)
 	script, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "Sweep", Kind: scripts.KindInline, Inline: "true", Enabled: true,
+		Name: "Sweep", Kind: scripts.KindPath, Path: "/bin/true", Enabled: true,
 	})
 	if err != nil {
 		t.Fatalf("create script: %v", err)

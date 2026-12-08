@@ -34,7 +34,6 @@ var schemaStatements = []string{
 		description TEXT NOT NULL DEFAULT '',
 		kind TEXT NOT NULL,
 		path TEXT NOT NULL DEFAULT '',
-		inline TEXT NOT NULL DEFAULT '',
 		args TEXT NOT NULL DEFAULT '[]',
 		timeout_sec INTEGER NOT NULL DEFAULT 300,
 		require_confirm INTEGER NOT NULL DEFAULT 0,
@@ -138,7 +137,7 @@ var schemaStatements = []string{
 // schemaVersion — текущая версия схемы в PRAGMA user_version. Изменение схемы
 // поднимает версию и добавляет отдельный шаг миграции: CREATE TABLE IF NOT EXISTS
 // сам по себе не умеет добавлять колонки в существующие таблицы.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // columnMigrations — идемпотентные ALTER TABLE для баз, созданных до появления
 // новых колонок. CREATE TABLE IF NOT EXISTS их не добавляет.
@@ -161,7 +160,8 @@ var columnMigrations = []struct {
 	},
 }
 
-// droppedColumns — колонки, удалённые из модели: per-script workdir и env_file.
+// droppedColumns — колонки, удалённые из модели: per-script workdir, env_file
+// и inline-команда (решение B2: inline-скрипты удалены, а не чинены).
 var droppedColumns = []struct {
 	table     string
 	column    string
@@ -169,6 +169,7 @@ var droppedColumns = []struct {
 }{
 	{table: "scripts", column: "workdir", statement: `ALTER TABLE scripts DROP COLUMN workdir`}, //nolint:goconst // см. knownTables ниже
 	{table: "scripts", column: "env_file", statement: `ALTER TABLE scripts DROP COLUMN env_file`},
+	{table: "scripts", column: "inline", statement: `ALTER TABLE scripts DROP COLUMN inline`},
 }
 
 // Open открывает базу по абсолютному пути path и применяет миграции.

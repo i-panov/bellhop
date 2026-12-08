@@ -52,9 +52,8 @@ func newTestScript(name string) *scripts.Script {
 	return &scripts.Script{
 		Name:           name,
 		Description:    "Описание " + name,
-		Kind:           scripts.KindInline,
+		Kind:           scripts.KindPath,
 		Path:           "/home/ilya/scripts/" + name + ".sh",
-		Inline:         "make deploy",
 		Args:           []string{"--force", "prod"},
 		TimeoutSec:     90,
 		RequireConfirm: true,
@@ -103,9 +102,6 @@ func TestCreateScriptRoundTrip(t *testing.T) {
 	if got.Path != input.Path {
 		t.Errorf("Path = %q, want %q", got.Path, input.Path)
 	}
-	if got.Inline != input.Inline {
-		t.Errorf("Inline = %q, want %q", got.Inline, input.Inline)
-	}
 	if !slices.Equal(got.Args, input.Args) {
 		t.Errorf("Args = %v, want %v", got.Args, input.Args)
 	}
@@ -133,7 +129,7 @@ func TestCreateScriptNilArgs(t *testing.T) {
 	s := storetest.Open(t, filepath.Join(t.TempDir(), "test.db"))
 	ctx := context.Background()
 
-	created, err := s.CreateScript(ctx, &scripts.Script{Name: "no args", Kind: scripts.KindInline})
+	created, err := s.CreateScript(ctx, &scripts.Script{Name: "no args", Kind: scripts.KindPath})
 	if err != nil {
 		t.Fatalf("CreateScript() error = %v", err)
 	}
@@ -800,7 +796,7 @@ func TestConcurrentRuns(t *testing.T) {
 	}
 }
 
-func TestMigrateDropsScriptWorkdirAndEnvFile(t *testing.T) {
+func TestMigrateDropsObsoleteScriptColumns(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "old.db")
@@ -856,7 +852,7 @@ func TestMigrateDropsScriptWorkdirAndEnvFile(t *testing.T) {
 		if err := rows.Scan(&name); err != nil {
 			t.Fatalf("scan column: %v", err)
 		}
-		if name == "workdir" || name == "env_file" {
+		if name == "workdir" || name == "env_file" || name == "inline" {
 			t.Errorf("obsolete column %q still exists", name)
 		}
 	}

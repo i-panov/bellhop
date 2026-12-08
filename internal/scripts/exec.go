@@ -7,23 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"bellhop/internal/errs"
 )
 
 const (
-	// inlineShell — оболочка для inline-скриптов.
-	inlineShell = "/bin/bash"
-	// inlineNoprofileFlag — не читать /etc/profile и файлы профиля пользователя:
-	// окружение задаётся через cmd.Env, а логин-шелл добавлял бы только побочные
-	// эффекты вроде предупреждений о недоступном ~/.bash_profile.
-	inlineNoprofileFlag = "--noprofile"
-	// inlineNorcFlag — не читать ~/.bashrc.
-	inlineNorcFlag = "--norc"
-	// inlineCommandFlag — флаг bash: выполнить команду из строки.
-	inlineCommandFlag = "-c"
 	// defaultPath — PATH дочернего процесса, если RunPath не задан.
 	defaultPath = "/usr/local/bin:/usr/bin:/bin"
 	// defaultLang — локаль дочернего процесса: окружение панели не наследуется.
@@ -71,18 +60,9 @@ func (e ShellExecutor) Start(ctx context.Context, script Script) (Proc, error) {
 	return newProc(cmd, stdout), nil
 }
 
-// buildCommand собирает команду по виду скрипта.
+// buildCommand собирает команду для запуска файла скрипта.
 func buildCommand(ctx context.Context, script Script) (*exec.Cmd, error) { //nolint:gocritic // контракт: Script по значению.
 	switch script.Kind {
-	case KindInline:
-		if strings.TrimSpace(script.Inline) == "" {
-			return nil, fmt.Errorf("%w: inline command is required", errs.ErrInvalid)
-		}
-
-		args := []string{inlineNoprofileFlag, inlineNorcFlag, inlineCommandFlag, script.Inline}
-
-		return exec.CommandContext(ctx, inlineShell, args...), nil //nolint:gosec // запуск скриптов — назначение исполнителя.
-
 	case KindPath:
 		if script.Path == "" {
 			return nil, fmt.Errorf("%w: script path is required", errs.ErrInvalid)

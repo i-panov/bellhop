@@ -3,14 +3,13 @@ package scripts
 
 import "time"
 
-// Kind — способ задания команды.
+// Kind — способ задания команды. Единственное значение — KindPath:
+// скрипт всегда является исполняемым файлом в папке скриптов.
 type Kind string
 
 const (
 	// KindPath — исполняемый файл на хосте.
 	KindPath Kind = "path"
-	// KindInline — команда, хранящаяся в панели.
-	KindInline Kind = "inline"
 )
 
 // Script — запись реестра.
@@ -20,7 +19,6 @@ type Script struct {
 	Description    string    `json:"description"`
 	Kind           Kind      `json:"kind"`
 	Path           string    `json:"path"`
-	Inline         string    `json:"inline"`
 	Args           []string  `json:"args"`
 	TimeoutSec     int       `json:"timeoutSec"`
 	RequireConfirm bool      `json:"requireConfirm"`
@@ -57,5 +55,7 @@ type Run struct {
 	// через GET /api/runs/{id}/log.
 	LogPath string `json:"-"`
 	Device  string `json:"device"`
-	IP      string `json:"ip"`
+	// IP — адрес инициатора для аудита. В API не сериализуется (json:"-"):
+	// история запусков отдаёт только устройство, адрес остаётся в базе.
+	IP string `json:"-"`
 }

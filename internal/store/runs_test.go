@@ -18,7 +18,7 @@ func newRunScript(t *testing.T, st *store.Store, name string) scripts.Script {
 	t.Helper()
 
 	created, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: name, Kind: scripts.KindInline, Inline: "true", Enabled: true,
+		Name: name, Kind: scripts.KindPath, Path: "/home/ilya/scripts/" + name + ".sh", Enabled: true,
 	})
 	if err != nil {
 		t.Fatalf("create script: %v", err)

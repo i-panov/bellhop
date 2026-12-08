@@ -79,7 +79,6 @@ type scriptPatch struct {
 	Description    *string       `json:"description"`
 	Kind           *scripts.Kind `json:"kind"`
 	Path           *string       `json:"path"`
-	Inline         *string       `json:"inline"`
 	Args           *[]string     `json:"args"`
 	TimeoutSec     *int          `json:"timeoutSec"`
 	RequireConfirm *bool         `json:"requireConfirm"`
@@ -1023,9 +1022,6 @@ func (patch *scriptPatch) apply(script scripts.Script) scripts.Script { //nolint
 	}
 	if patch.Path != nil {
 		script.Path = *patch.Path
-	}
-	if patch.Inline != nil {
-		script.Inline = *patch.Inline
 	}
 	if patch.Args != nil {
 		script.Args = *patch.Args

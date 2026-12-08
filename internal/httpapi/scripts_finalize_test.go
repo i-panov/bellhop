@@ -34,7 +34,7 @@ func TestExecuteRunPanickingNotifierPublishesDoneOnce(t *testing.T) {
 	srv, st, broker := newScriptServer(t, &fakeExecutor{})
 	srv.deps.Push = panicPusher{}
 	created, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "NotifyPanic", Kind: scripts.KindInline, Inline: "true",
+		Name: "NotifyPanic", Kind: scripts.KindPath, Path: "/bin/true",
 		Enabled: true, Notify: true,
 	})
 	if err != nil {

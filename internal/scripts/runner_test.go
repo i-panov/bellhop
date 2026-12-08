@@ -433,21 +433,22 @@ func TestRunnerTruncatesLog(t *testing.T) {
 	}
 }
 
-func TestShellExecutorInline(t *testing.T) {
+func TestShellExecutorPath(t *testing.T) {
 	t.Parallel()
 
 	if runtime.GOOS != "linux" {
 		t.Skip("ShellExecutor relies on process groups and SIGKILL")
 	}
 
+	scriptPath := writeTestScript(t, "#!/bin/sh\necho hi\n")
 	runner := scripts.NewRunner(scripts.ShellExecutor{}, scripts.Config{LogDir: t.TempDir()})
 
 	var lines []string
 
 	run, err := runner.Run(context.Background(), scripts.Script{
 		ID:         9,
-		Kind:       scripts.KindInline,
-		Inline:     `/bin/sh -c "echo hi"`,
+		Kind:       scripts.KindPath,
+		Path:       scriptPath,
 		TimeoutSec: 10,
 	}, func(line string) {
 		lines = append(lines, line)
@@ -469,7 +470,19 @@ func TestShellExecutorInline(t *testing.T) {
 	}
 }
 
-func TestShellExecutorInlineCleanEnvironment(t *testing.T) {
+// writeTestScript создаёт исполняемый файл скрипта для тестов ShellExecutor.
+func writeTestScript(t *testing.T, content string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "script.sh")
+	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+
+	return path
+}
+
+func TestShellExecutorPathCleanEnvironment(t *testing.T) {
 	t.Parallel()
 
 	if runtime.GOOS != "linux" {
@@ -477,11 +490,7 @@ func TestShellExecutorInlineCleanEnvironment(t *testing.T) {
 	}
 
 	home := t.TempDir()
-
-	profile := "echo profile-sourced\n"
-	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte(profile), 0o600); err != nil {
-		t.Fatalf("write bash profile: %v", err)
-	}
+	scriptPath := writeTestScript(t, "#!/bin/sh\necho path-ok\n")
 
 	runner := scripts.NewRunner(scripts.ShellExecutor{RunHome: home}, scripts.Config{LogDir: t.TempDir()})
 
@@ -489,8 +498,8 @@ func TestShellExecutorInlineCleanEnvironment(t *testing.T) {
 
 	run, err := runner.Run(context.Background(), scripts.Script{
 		ID:         12,
-		Kind:       scripts.KindInline,
-		Inline:     "echo inline-ok",
+		Kind:       scripts.KindPath,
+		Path:       scriptPath,
 		TimeoutSec: 10,
 	}, func(line string) {
 		lines = append(lines, line)
@@ -504,16 +513,12 @@ func TestShellExecutorInlineCleanEnvironment(t *testing.T) {
 	}
 
 	joined := strings.Join(lines, "\n")
-	if !strings.Contains(joined, "inline-ok") {
-		t.Fatalf("Run() lines = %q, want inline output", lines)
+	if !strings.Contains(joined, "path-ok") {
+		t.Fatalf("Run() lines = %q, want script output", lines)
 	}
 
 	if strings.Contains(joined, "profile-sourced") {
-		t.Fatalf("inline run sourced a login profile: %q", lines)
-	}
-
-	if strings.Contains(joined, "Permission denied") || strings.Contains(joined, ".bash_profile") {
-		t.Fatalf("inline run reported a profile problem: %q", lines)
+		t.Fatalf("path run sourced a login profile: %q", lines)
 	}
 }
 
@@ -529,10 +534,11 @@ func TestShellExecutorDoesNotInheritSecrets(t *testing.T) {
 
 	var lines []string
 
+	scriptPath := writeTestScript(t, "#!/bin/sh\nenv\n")
 	run, err := runner.Run(context.Background(), scripts.Script{
 		ID:         13,
-		Kind:       scripts.KindInline,
-		Inline:     "env",
+		Kind:       scripts.KindPath,
+		Path:       scriptPath,
 		TimeoutSec: 10,
 	}, func(line string) {
 		lines = append(lines, line)
@@ -654,7 +660,7 @@ func TestRunnerCancelClosesPipe(t *testing.T) {
 
 	go func() {
 		run, err := runner.Run(ctx, scripts.Script{
-			ID: 12, Kind: scripts.KindInline, Inline: "true", TimeoutSec: 30,
+			ID: 12, Kind: scripts.KindPath, Path: "/bin/true", TimeoutSec: 30,
 		}, nil)
 		done <- result{run: run, err: err}
 	}()

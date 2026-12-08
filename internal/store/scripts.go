@@ -15,7 +15,7 @@ import (
 
 const (
 	// scriptColumns — список колонок scripts для всех SELECT.
-	scriptColumns = `id, name, description, kind, path, inline, args,
+	scriptColumns = `id, name, description, kind, path, args,
 		timeout_sec, require_confirm, dangerous, notify, grp, enabled, created_at`
 	// scriptSelect — начало выборки скрипта.
 	scriptSelect = "SELECT " + scriptColumns + " FROM scripts "
@@ -37,10 +37,10 @@ func (st *Store) CreateScript(ctx context.Context, input *scripts.Script) (scrip
 
 	createdAt := time.Now().UTC()
 	res, err := st.db.ExecContext(ctx,
-		`INSERT INTO scripts (name, description, kind, path, inline, args,
+		`INSERT INTO scripts (name, description, kind, path, args,
 		 timeout_sec, require_confirm, dangerous, notify, grp, enabled, created_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		input.Name, input.Description, input.Kind, input.Path, input.Inline, string(rawArgs),
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		input.Name, input.Description, input.Kind, input.Path, string(rawArgs),
 		input.TimeoutSec, input.RequireConfirm, input.Dangerous,
 		input.Notify, input.Group, input.Enabled, createdAt)
 	if err != nil {
@@ -72,10 +72,10 @@ func (st *Store) UpdateScript(ctx context.Context, input *scripts.Script) error 
 	}
 
 	res, err := st.db.ExecContext(ctx,
-		`UPDATE scripts SET name = ?, description = ?, kind = ?, path = ?, inline = ?, args = ?,
+		`UPDATE scripts SET name = ?, description = ?, kind = ?, path = ?, args = ?,
 		 timeout_sec = ?, require_confirm = ?, dangerous = ?,
 		 notify = ?, grp = ?, enabled = ? WHERE id = ?`,
-		input.Name, input.Description, input.Kind, input.Path, input.Inline, string(rawArgs),
+		input.Name, input.Description, input.Kind, input.Path, string(rawArgs),
 		input.TimeoutSec, input.RequireConfirm, input.Dangerous,
 		input.Notify, input.Group, input.Enabled, input.ID)
 	if err != nil {
@@ -153,7 +153,7 @@ func scanScript(row rowScanner) (scripts.Script, error) {
 		rawArgs string
 	)
 	err := row.Scan(&item.ID, &item.Name, &item.Description, &item.Kind, &item.Path,
-		&item.Inline, &rawArgs, &item.TimeoutSec,
+		&rawArgs, &item.TimeoutSec,
 		&item.RequireConfirm, &item.Dangerous, &item.Notify, &item.Group,
 		&item.Enabled, &item.CreatedAt)
 	if err != nil {

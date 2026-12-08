@@ -151,14 +151,14 @@ func writeScriptFile(t *testing.T, dir, name string) string {
 	return path
 }
 
-// seedScript сохраняет включённый inline-скрипт и возвращает запись.
+// seedScript сохраняет включённый файловый скрипт и возвращает запись.
 func seedScript(t *testing.T, st *store.Store, name string) scripts.Script {
 	t.Helper()
 
 	created, err := st.CreateScript(t.Context(), &scripts.Script{
 		Name:    name,
-		Kind:    scripts.KindInline,
-		Inline:  "true",
+		Kind:    scripts.KindPath,
+		Path:    "/home/ilya/scripts/" + name + ".sh",
 		Enabled: true,
 	})
 	if err != nil {
@@ -793,7 +793,7 @@ func TestScriptRunDisabled(t *testing.T) {
 
 	srv, st, _ := newScriptServer(t, &fakeExecutor{})
 	created, err := st.CreateScript(t.Context(), &scripts.Script{
-		Name: "Off", Kind: scripts.KindInline, Inline: "true", Enabled: false,
+		Name: "Off", Kind: scripts.KindPath, Path: "/home/ilya/scripts/off.sh", Enabled: false,
 	})
 	if err != nil {
 		t.Fatalf("create script: %v", err)
@@ -831,13 +831,35 @@ func TestScriptCreateRejectsBadBody(t *testing.T) {
 	t.Run("trailing data", func(t *testing.T) {
 		t.Parallel()
 
-		body := `{"name":"A","kind":"inline","inline":"true","enabled":true}{"extra":1}`
+		body := `{"name":"A","kind":"path","path":"/bin/true","enabled":true}{"extra":1}`
 		rec := doScriptRequest(t, handler, http.MethodPost, "/api/scripts", body)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("trailing data status = %d, want 400: %s", rec.Code, rec.Body)
 		}
 		if code := decodeScriptBody[errorBody](t, rec).Code; code != "bad_json" {
 			t.Errorf("code = %q, want bad_json", code)
+		}
+	})
+
+	t.Run("ignores removed inline field", func(t *testing.T) {
+		t.Parallel()
+
+		srv, _, _, scriptsDir := newScriptServerWithDir(t, &fakeExecutor{}, scripts.Config{})
+		file := writeScriptFile(t, scriptsDir, "legacy.sh")
+		body := `{"name":"Legacy","kind":"path","path":` + strconv.Quote(file) +
+			`,"inline":"evil","enabled":true}`
+		rec := doScriptRequest(t, srv.Handler(), http.MethodPost, "/api/scripts", body)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("legacy body status = %d, want 201: %s", rec.Code, rec.Body)
+		}
+		script := decodeScriptBody[scripts.Script](t, rec)
+		if script.Kind != scripts.KindPath || script.Path != file {
+			t.Errorf("created = %+v, want path script %q", script, file)
+		}
+		// Удалённое поле не пережило round-trip: JSON-ключа inline в ответе нет
+		// (путь temp-дира содержит имя субтеста, поэтому ищем ключ с кавычками).
+		if strings.Contains(rec.Body.String(), `"inline"`) {
+			t.Errorf("response leaks removed inline field: %s", rec.Body)
 		}
 	})
 }

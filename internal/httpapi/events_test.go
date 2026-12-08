@@ -395,10 +395,10 @@ func TestEventsCarryNoSecrets(t *testing.T) {
 	t.Parallel()
 
 	const (
-		secretOutput  = "TOPSECRET-OUTPUT"
-		secretCommand = "echo TOPSECRET-COMMAND"
-		secretUA      = "SecretAgent/1.0"
-		secretIP      = "203.0.113.9"
+		secretOutput = "TOPSECRET-OUTPUT"
+		secretPath   = "/srv/TOPSECRET-PATH/backup.sh"
+		secretUA     = "SecretAgent/1.0"
+		secretIP     = "203.0.113.9"
 	)
 	st := storetest.Open(t, filepath.Join(t.TempDir(), "events.db"))
 	mgr := auth.NewManager(st, config.Config{
@@ -422,8 +422,8 @@ func TestEventsCarryNoSecrets(t *testing.T) {
 	})
 	script, err := st.CreateScript(t.Context(), &scripts.Script{
 		Name:    "Бэкап",
-		Kind:    scripts.KindInline,
-		Inline:  secretCommand,
+		Kind:    scripts.KindPath,
+		Path:    secretPath,
 		Enabled: true,
 	})
 	if err != nil {
@@ -476,7 +476,7 @@ func TestEventsCarryNoSecrets(t *testing.T) {
 		eventRun:            {"action", "runId", "scriptId", "scriptName", "status", "exitCode"},
 		eventDevicesChanged: {"action", "id", "revoked"},
 	}
-	forbidden := []string{secretOutput, secretCommand, "TOPSECRET", secretUA, secretIP, pairToken, sessionToken}
+	forbidden := []string{secretOutput, secretPath, "TOPSECRET", secretUA, secretIP, pairToken, sessionToken}
 	for _, ev := range gathered {
 		raw := eventDataJSON(t, ev)
 		for _, secret := range forbidden {
